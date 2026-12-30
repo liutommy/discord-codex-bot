@@ -1069,15 +1069,18 @@ _USAGE_LOCK = threading.Lock()
 
 def parse_billing(body: object, cache_status: str) -> dict | None:
     """The plan's quota window from the CLI's billing endpoint (not a public API: its shape may
-    change without notice, so anything unexpected reads as unknown, never as zero)."""
+    change without notice, so anything unexpected reads as unknown, never as zero). The one
+    exception is a weekly period with its end but no percentage: the endpoint leaves the key
+    out at 0 % (seen 2026-12-30, right after the weekly reset)."""
     config = body.get("config") if isinstance(body, dict) else None
     if not isinstance(config, dict):
         return None
     period = config.get("currentPeriod") if isinstance(config.get("currentPeriod"), dict) else {}
-    percent = config.get("creditUsagePercent")
+    reset = config.get("billingPeriodEnd") or period.get("end")
+    unused = period.get("type") == "USAGE_PERIOD_TYPE_WEEKLY" and isinstance(reset, str)
+    percent = config.get("creditUsagePercent", 0 if unused else None)
     if type(percent) not in (int, float) or "WEEKLY" not in str(period.get("type") or ""):
         return None
-    reset = config.get("billingPeriodEnd") or period.get("end")
     return {
         "weekly_percent": float(percent),
         "reset_at": reset if isinstance(reset, str) else "",
