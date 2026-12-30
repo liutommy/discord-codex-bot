@@ -51,6 +51,19 @@ baselines are the spec: regenerate them only for an intended change in the Bot's
 the `visual-update` label, which commits new baselines rendered on the CI runner to the pull
 request for review (see `.claude/skills/verify-discord-bot/SKILL.md`).
 
+### Live check against a Discord test server
+
+`integration/test_discord_live.py` starts the Bot with a separate test bot's token (repository
+secrets `DISCORD_TEST_BOT_TOKEN`, `DISCORD_TEST_GUILD_ID`, `DISCORD_TEST_CHANNEL_ID`) and runs
+its Discord-facing features in the test channel: a preflight that names any permission of step
+1.6 the test bot lacks, the slash command registration, the @mention pipeline (with the model
+answer stubbed), link cleaning, reminder and wish notice delivery, and the history and emoji
+reads. Discord delivers no bot's message as member input and lets no bot run another bot's
+commands or press its buttons, so slash commands, buttons, modals and reactions are covered only
+by the offline tests. The Discord integration workflow runs it on pull requests that change the
+Bot's code once they are ready for review; without the secrets it skips. Give the test bot the
+same permissions as the production Bot, and every message it posts is deleted when the run ends.
+
 ## 1. Create the Discord application
 
 1. Open the Discord Developer Portal and select **New Application**.
@@ -63,8 +76,22 @@ request for review (see `.claude/skills/verify-discord-bot/SKILL.md`).
    Tell the members.
 4. Open **OAuth2 > URL Generator**.
 5. Select scopes `bot` and `applications.commands`.
-6. Grant the bot permission to view channels and send messages, then open the generated URL and
-   invite it to the test server.
+6. Under **Bot Permissions** tick what the Bot uses in its channels and the threads under them:
+   - **View Channels**
+   - **Send Messages**: answers, reminders, tracking and wish notices.
+   - **Send Messages in Threads**: answers inside threads.
+   - **Read Message History**: replying to the question, earlier turns, the summary command,
+     reactions and emoji backfill.
+   - **Attach Files**: images in answers and from the image command.
+   - **Embed Links**: previews of the fixed X and Facebook links.
+
+   Two more are optional; without them the feature runs in a lesser form:
+   - **Manage Messages**: link cleaning replaces a links-only message instead of appending the
+     clean links below it. It is the only permission that lets the Bot delete a member's message.
+   - **Manage Threads**: emoji backfill reads archived private threads it did not join.
+
+   As an invite's `permissions=` value the six are `274878024704`, all eight `292057902080`.
+   Open the generated URL and invite the bot to the test server.
 7. In Discord, enable Developer Mode under **User Settings > Advanced**. Copy the application ID,
    test server ID, and test channel ID.
 
@@ -887,8 +914,11 @@ URL below, and turns Public Bot off again once they have added it. A server that
 Public Bot switch — is the real gate.
 
 ```text
-https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot%20applications.commands&permissions=2147486720&integration_type=0
+https://discord.com/oauth2/authorize?client_id=<APP_ID>&scope=bot%20applications.commands&permissions=277025508352&integration_type=0
 ```
+
+`277025508352` is the six permissions of step 1.6 plus Use Application Commands; use
+`294205385728` to add Manage Messages and Manage Threads.
 
 Then update `.env`:
 
