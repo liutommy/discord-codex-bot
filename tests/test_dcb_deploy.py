@@ -31,7 +31,7 @@ COMPOSE = {
 STUBS = {
     "runuser": 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
     "flock": '[ -n "$LOCK_BUSY" ] && exit 1; exit 0\n',
-    "timeout": 'shift; exec "$@"\n',
+    "timeout": 'shift; case "$*" in $HANGS) exit 124 ;; esac; exec "$@"\n',
     "docker": (
         'echo "docker $*" >> "$W/calls"\n'
         'case "$*" in\n'
@@ -50,6 +50,7 @@ STUBS = {
         '  "images "*) ls "$W/images" ;;\n'
         '  "rmi "*) rm "$W/images/$2" ;;\n'
         '  "builder prune "*) cp "$W/state/deployed" "$W/pruned_at"\n'
+        '    if { true >&9; } 2>/dev/null; then touch "$W/prune_has_the_lock"; fi\n'
         '    if [ -n "$PRUNE_FAIL" ]; then echo "prune: no daemon"; exit 1; fi ;;\n'
         '  "ps -aq --filter network=net-new") echo c-bot ;;\n'
         '  "ps -a "*) for c in $(ls "$W/containers"); do\n'
@@ -229,14 +230,22 @@ def test_a_good_deploy_trims_the_build_cache_to_a_size(machine, setting, size) -
     prunes = [c for c in machine.calls if c.startswith("docker builder prune")]
     assert prunes == [f"docker builder prune -f --max-used-space {size}"]
     assert machine.read("pruned_at") == new  # the deploy was recorded before
+    assert not (machine.tmp / "prune_has_the_lock").exists()
     assert "WARN" not in machine.out
 
 
-def test_a_build_cache_that_cannot_be_trimmed_does_not_fail_the_deploy(machine) -> None:
+@pytest.mark.parametrize(
+    "env, why",
+    [
+        ({"PRUNE_FAIL": "1"}, "(rc 1): prune: no daemon"),
+        ({"HANGS": "docker builder prune *"}, "(rc 124): "),
+    ],
+)
+def test_a_build_cache_that_cannot_be_trimmed_does_not_fail_the_deploy(machine, env, why) -> None:
     new = machine.commit("new")
-    assert machine.deploy(new, PRUNE_FAIL="1") == 0, machine.out
+    assert machine.deploy(new, **env) == 0, machine.out
     machine.assert_live(new)
-    assert "WARN cannot trim the build cache to 10GB: prune: no daemon" in machine.out
+    assert f"WARN cannot trim the build cache to 10GB {why}" in machine.out
     assert machine.failures == [] and not (machine.state / "deploy-failed").exists()
 
 

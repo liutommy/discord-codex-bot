@@ -190,9 +190,9 @@ rm -f "$failed" "$deploying"
 docker images --format '{{.Repository}}:{{.Tag}}' 9>&- | grep ':dcb-good-' | grep -v ":$(good_tag "$want")\$" \
     | while read -r i; do docker rmi "$i"; done >/dev/null 2>&1 9>&-   # tags of older good versions
 docker image prune -f >/dev/null 2>&1 9>&-   # untagged leftovers of earlier builds
-# Drops the build cache used longest ago first, so the layers of this build stay. The deploy is recorded
-# already: a failure here is only logged.
+# Drops the build cache used longest ago first: the layers of this build stay as long as they fit in
+# the limit. The deploy is recorded already: a failure here is only logged.
 cache_max=${DCB_BUILD_CACHE_MAX:-10GB}
 out=$(timeout 300 docker builder prune -f --max-used-space "$cache_max" 2>&1 9>&-) \
-    || log "WARN cannot trim the build cache to $cache_max: $(echo "$out" | tail -1)"
+    || log "WARN cannot trim the build cache to $cache_max (rc $?): $(echo "$out" | tail -1)"
 log "deployed ${want:0:12}; recreated: ${recreated:-none}; bot healthy; $conn"
