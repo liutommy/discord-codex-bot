@@ -1,0 +1,66 @@
+name: Discord integration
+
+# Starts the Bot with a separate test bot's token against a real Discord test server
+# (integration/test_discord_live.py). Not a required check.
+#
+# Runs for pull requests that change the Bot's code, once they are ready for review: when a PR
+# is opened or reopened as ready, when a draft is marked ready, and on every later push while it
+# stays ready, so the result matches the code that would be merged. Drafts, and PRs that change
+# only docs or CI, are skipped. workflow_dispatch runs it by hand on any branch.
+on:
+  pull_request:
+    types: [opened, reopened, synchronize, ready_for_review]
+    paths:
+      - "discord_codex_bot/**"
+      - "integration/**"
+      - "config/**"
+      - "workspace/**"
+      - "pyproject.toml"
+      - "uv.lock"
+  workflow_dispatch:
+
+# One test server: runs queue up instead of overlapping (a newer pending run replaces an older
+# pending one; the run in progress finishes).
+concurrency:
+  group: discord-integration
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  live:
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DISCORD_TEST_BOT_TOKEN: ${{ secrets.DISCORD_TEST_BOT_TOKEN }}
+      DISCORD_TEST_GUILD_ID: ${{ secrets.DISCORD_TEST_GUILD_ID }}
+      DISCORD_TEST_CHANNEL_ID: ${{ secrets.DISCORD_TEST_CHANNEL_ID }}
+    steps:
+      # Forks and repositories without the secrets get none: skip, do not fail. Any one set
+      # runs the test, which fails on a half-configured repository instead of skipping.
+      - id: secrets
+        run: |
+          if [ -n "$DISCORD_TEST_BOT_TOKEN$DISCORD_TEST_GUILD_ID$DISCORD_TEST_CHANNEL_ID" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Discord integration skipped: the DISCORD_TEST_* secrets are not set"
+          fi
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - if: steps.secrets.outputs.ready == 'true'
+        run: uv sync --frozen
+      - if: steps.secrets.outputs.ready == 'true'
+        run: uv run pytest integration -p no:cacheprovider --tb=short
+        env:
+          # Short tracebacks never print a frame's arguments (the token is one of them somewhere);
+          # with the secrets set, a skip would hide a broken setup.
+          REQUIRE_DISCORD_LIVE: "1"
