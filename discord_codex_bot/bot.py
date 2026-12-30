@@ -207,6 +207,8 @@ from .ui import (
     CancelView,
     CharacterView,
     InstructionsModal,
+    LinkDeleteButton,
+    LinkDeleteView,
     StyleModal,
     recover_exchange,
 )
@@ -234,6 +236,7 @@ QUEUE_FULL_MESSAGE = "目前排隊已滿，請稍後再試。"
 INTERACTION_LIFETIME = timedelta(minutes=14)
 
 
+LINK_DELETE_FAILED = "刪除失敗，請稍後再試。"
 LATE_NOTICE = "回答超過 14 分鐘，完成後會另外發在這個頻道。"
 
 
@@ -1127,7 +1130,8 @@ class DiscordCodexClient(discord.Client):
                 LOGGER.info("Removed %d stale memory scratch file(s)", removed)
         except OSError:
             LOGGER.exception("Memory scratch sweep failed")
-        self.add_dynamic_items(AnswerButton)  # answer buttons keep working across restarts
+        # Buttons on messages already posted keep working across restarts.
+        self.add_dynamic_items(AnswerButton, LinkDeleteButton)
         # Right after the quick scratch sweep and before the slow steps below (command sync,
         # the background loops), so the healthcheck's clock starts as early as it can.
         self._heartbeat = self.loop.create_task(health.beat_forever(self._gateway_up))
@@ -2473,7 +2477,8 @@ class DiscordCodexClient(discord.Client):
         only the replacement, never an append -- a message with text, or one the Bot cannot
         replace, is left exactly as posted. `off`: nothing. Page links of an X post with many
         media (the `xpages` knob) travel with their link and spill into at most
-        MESSAGES_PER_POST messages in all. The caller contains failures so mention handling
+        MESSAGES_PER_POST messages in all. Every message posted here carries a button with which
+        the author can delete it. The caller contains failures so mention handling
         continues."""
         guild = message.guild
         if guild is None:
@@ -2513,7 +2518,9 @@ class DiscordCodexClient(discord.Client):
         for text in messages:
             if len(text) <= 2000:
                 posted = await message.channel.send(
-                    text, allowed_mentions=discord.AllowedMentions.none()
+                    text,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    view=LinkDeleteView(message.author.id),
                 )
                 self._remember_repost(posted)
         await self._overflow(message, overflow, first=len(messages))
@@ -2542,6 +2549,7 @@ class DiscordCodexClient(discord.Client):
             allowed_mentions=discord.AllowedMentions(
                 users=[message.author], everyone=False, roles=False, replied_user=True
             ),
+            view=LinkDeleteView(message.author.id),
             **({"reference": reply_to} if reply_to is not None else {}),
         )
         self._remember_repost(posted)
@@ -2562,7 +2570,9 @@ class DiscordCodexClient(discord.Client):
         for text in messages:
             if len(text) <= 2000:
                 posted = await message.channel.send(
-                    text, allowed_mentions=discord.AllowedMentions.none()
+                    text,
+                    allowed_mentions=discord.AllowedMentions.none(),
+                    view=LinkDeleteView(message.author.id),
                 )
                 self._remember_repost(posted)
 
@@ -2570,6 +2580,32 @@ class DiscordCodexClient(discord.Client):
         message_id = getattr(posted, "id", None)
         if isinstance(message_id, int):
             self.linkclean.remember_repost(message_id)
+
+    async def handle_link_delete(self, interaction: discord.Interaction) -> None:
+        """🗑️ on a message link cleaning posted (the button already checked whose link it is)."""
+        # The button outlives the channel's place on the allowlist, so it is checked like a command.
+        reason = self._access(interaction.guild_id, interaction.channel, interaction.channel_id)
+        if reason:
+            await interaction.response.send_message(reason, ephemeral=True)
+            return
+        try:
+            await interaction.response.defer()
+        except discord.HTTPException as exc:
+            # A late acknowledgement only costs the reply; the deletion uses the Bot's own token.
+            LOGGER.info("Link delete not acknowledged (%s)", exc)
+        message_id = interaction.message.id
+        try:
+            await interaction.message.delete()
+        except discord.NotFound:
+            LOGGER.info("Link delete: message=%s was already gone", message_id)
+        except discord.HTTPException:
+            LOGGER.exception("Link delete failed message=%s", message_id)
+            try:
+                await interaction.followup.send(LINK_DELETE_FAILED, ephemeral=True)
+            except discord.HTTPException as exc:
+                LOGGER.info("Link delete failure not reported to the member (%s)", exc)
+        else:
+            LOGGER.info("Link delete message=%s user=%s", message_id, interaction.user.id)
 
     async def _replies_to_repost(self, message: discord.Message) -> bool:
         """Whether `message` replies to one of the Bot's cleaned-link reposts: by id for those

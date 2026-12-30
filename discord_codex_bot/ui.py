@@ -1,7 +1,8 @@
-"""Buttons on the Bot's messages. Every button is bound to the member who asked (anyone else
-gets a private refusal). The answer buttons are persistent: their custom_id carries the action
-and the member, and the question/answer are recovered from the message itself, so they keep
-working after the Bot restarts — which it does on every deploy."""
+"""Buttons on the Bot's messages. Every button is bound to one member: the one who asked, or
+the one whose link the Bot posted (anyone else gets a private refusal). The answer buttons are
+persistent: their custom_id carries the action and the member, and the question/answer are
+recovered from the message itself, so they keep working after the Bot restarts — which it does
+on every deploy."""
 
 from __future__ import annotations
 
@@ -16,6 +17,7 @@ from . import instructions
 from .memory import STYLE_MAX_UPLOAD_BYTES, parse_style_upload
 
 NOT_YOURS = "這不是你的回答，按鈕只有發問的人能用。"
+NOT_YOUR_LINK = "這不是你貼的連結，只有原本貼連結的人能刪除。"
 CANCEL_TIMEOUT_SECONDS = 900
 CANCELLED = "⛔ 已取消。"
 STYLE_MODAL_TIMEOUT = 600
@@ -126,6 +128,49 @@ class AnswerView(discord.ui.View):
         super().__init__(timeout=None)
         self.add_item(AnswerButton("redo", user_id))
         self.add_item(AnswerButton("remember", user_id, remember_emoji))
+
+
+class LinkDeleteButton(
+    discord.ui.DynamicItem[discord.ui.Button],
+    template=r"inmu:delete-link:(?P<user>[0-9]+)",
+):
+    """🗑️ under a message link cleaning posted for a member, who cannot delete the Bot's message
+    themselves. The custom_id carries that member, so it works after a restart; the Bot does the
+    deleting (`handle_link_delete`)."""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(
+            discord.ui.Button(
+                label="刪除",
+                emoji="🗑️",
+                style=discord.ButtonStyle.secondary,
+                custom_id=f"inmu:delete-link:{user_id}",
+            )
+        )
+        self.user_id = user_id
+
+    @classmethod
+    async def from_custom_id(
+        cls, interaction: discord.Interaction, item: discord.ui.Button, match: re.Match[str], /
+    ) -> LinkDeleteButton:
+        return cls(int(match["user"]))
+
+    async def interaction_check(self, interaction: discord.Interaction) -> bool:
+        if interaction.user.id == self.user_id:
+            return True
+        await interaction.response.send_message(NOT_YOUR_LINK, ephemeral=True)
+        return False
+
+    async def callback(self, interaction: discord.Interaction) -> None:
+        await interaction.client.handle_link_delete(interaction)
+
+
+class LinkDeleteView(discord.ui.View):
+    """The persistent delete button for the member whose link this is."""
+
+    def __init__(self, user_id: int) -> None:
+        super().__init__(timeout=None)
+        self.add_item(LinkDeleteButton(user_id))
 
 
 class StyleModal(discord.ui.Modal, title="上傳個人風格"):

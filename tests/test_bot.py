@@ -24,6 +24,7 @@ from discord_codex_bot.bot import (
 )
 from discord_codex_bot.config import Config
 from discord_codex_bot.linkclean import snowflake_before
+from discord_codex_bot.ui import NOT_YOUR_LINK, LinkDeleteView
 
 
 @pytest.fixture
@@ -380,6 +381,7 @@ class _FakeChannel:
         self.sent: list[str] = []
         self.ids: list[int] = []
         self.references: list[object] = []
+        self.components: list[list[dict]] = []
 
     def permissions_for(self, user: object) -> types.SimpleNamespace:
         assert isinstance(user, discord.Member)
@@ -391,6 +393,8 @@ class _FakeChannel:
         assert "everyone" not in mentions["parse"] and "roles" not in mentions["parse"]
         self.sent.append(text)
         self.references.append(kwargs.get("reference"))
+        view = kwargs.get("view")
+        self.components.append(view.to_components() if view else [])
         # A real-looking snowflake: the repost table prunes ids older than its retention.
         self.ids.append(snowflake_before(0) + len(self.sent))
         return types.SimpleNamespace(id=self.ids[-1])
@@ -3486,6 +3490,166 @@ def _resolving(quoted):
         return quoted
 
     return referenced
+
+
+def _delete_ids(channel: _FakeChannel) -> list[list[str]]:
+    """The custom_ids of the buttons under each message the Bot sent, message by message."""
+    return [
+        [button["custom_id"] for row in rows for button in row["components"]]
+        for rows in channel.components
+    ]
+
+
+async def test_every_message_link_cleaning_posts_carries_the_authors_delete_button(
+    client, monkeypatch
+) -> None:
+    mine = [f"inmu:delete-link:{USER}"]
+    replaced = _FakeChannel(manage_messages=True)
+    await client._linkclean(_fake_message("https://a.example/x?utm_source=mail", replaced))
+    appended = _FakeChannel(manage_messages=False)
+    await client._linkclean(_fake_message("看 https://a.example/x?utm_source=mail", appended))
+    assert _delete_ids(replaced) == _delete_ids(appended) == [mine]
+    _x_post(monkeypatch, 70)  # seven pages: the repost plus one overflow message
+    paged = _FakeChannel(manage_messages=True)
+    message = _fake_message("https://x.com/u/status/1", paged)
+    message.id = 1
+    await client._linkclean(message)
+    assert message.deleted == 1 and _delete_ids(paged) == [mine, mine]
+
+
+async def _restarted(config, tmp_path, monkeypatch):
+    """A Bot fresh from start-up: setup_hook run up to its first background loop, so the only
+    thing it knows about older messages is what start-up registers."""
+    fresh = DiscordCodexClient(replace(config, codex_home=tmp_path, tracking_enabled=False))
+
+    class Started(Exception):
+        pass
+
+    def stop(*_args):
+        raise Started
+
+    monkeypatch.setattr(bot_module.health, "beat_forever", stop)
+    fresh.loop = types.SimpleNamespace(create_task=None)
+    with pytest.raises(Started):
+        await fresh.setup_hook()
+    return fresh
+
+
+async def _press_delete(bot, components, user_id, *, delete_error=None, defer_error=None, at=None):
+    """One press as the gateway delivers it: a raw component interaction through discord.py's own
+    dispatch. Only the HTTP calls are replaced. Returns what the Bot did, in order."""
+    did: list[tuple] = []
+
+    class Response:
+        async def send_message(self, text, ephemeral=False):
+            did.append(("refused", text, ephemeral))
+
+        async def defer(self):
+            did.append(("defer",))
+            if defer_error:
+                raise defer_error
+
+    class Followup:
+        async def send(self, text, ephemeral=False):
+            did.append(("followup", text, ephemeral))
+
+    async def delete_message(channel_id, message_id, *, reason=None):
+        did.append(("delete", channel_id, message_id))
+        if delete_error:
+            raise delete_error
+
+    def user(number):
+        return {"id": str(number), "username": "u", "discriminator": "0", "avatar": None}
+
+    channel_id = str(at or ALLOWED)
+    custom_id = components[0]["components"][0]["custom_id"]
+    data = {
+        "id": "1",
+        "application_id": "2",
+        "type": 3,
+        "token": "t",
+        "version": 1,
+        "attachment_size_limit": 0,
+        "guild_id": str(GUILD),
+        "channel_id": channel_id,
+        "channel": {"id": channel_id, "type": 0, "name": "c", "position": 0},
+        "member": {
+            "user": user(user_id),
+            "roles": [],
+            "joined_at": "2026-01-01T00:00:00+00:00",
+            "permissions": "0",
+            "flags": 0,
+            "deaf": False,
+            "mute": False,
+        },
+        "data": {"component_type": 2, "custom_id": custom_id},
+        "message": {
+            "id": "4242",
+            "channel_id": channel_id,
+            "author": user(123),
+            "content": f"<@{USER}>\nhttps://a.example/x",
+            "timestamp": "2026-01-01T00:00:00+00:00",
+            "edited_timestamp": None,
+            "tts": False,
+            "mention_everyone": False,
+            "mentions": [],
+            "mention_roles": [],
+            "attachments": [],
+            "embeds": [],
+            "pinned": False,
+            "type": 0,
+            "flags": 0,
+            "components": components,
+        },
+    }
+    bot._connection.user = discord.ClientUser(state=bot._connection, data=user(123))
+    bot.http.delete_message = delete_message
+    interaction = discord.Interaction(data=data, state=bot._connection)
+    interaction._cs_response, interaction._cs_followup = Response(), Followup()
+    store = bot._connection._view_store
+    store.dispatch_view(2, custom_id, interaction)
+    pending = [task for task in asyncio.all_tasks() if "LinkDeleteButton" in task.get_name()]
+    assert len(pending) == 1, "the press must reach the button exactly once"
+    await asyncio.gather(*pending)
+    return did
+
+
+def _http_error(kind, status: int) -> discord.HTTPException:
+    return kind(types.SimpleNamespace(status=status, reason="x"), "x")
+
+
+async def test_after_a_restart_only_the_poster_can_delete_the_repost(
+    client, config, tmp_path, monkeypatch
+) -> None:
+    channel = _FakeChannel(manage_messages=True)
+    await client._linkclean(_fake_message("https://a.example/x?utm_source=mail", channel))
+    fresh = await _restarted(config, tmp_path, monkeypatch)
+    [components] = channel.components
+    assert await _press_delete(fresh, components, USER + 1) == [("refused", NOT_YOUR_LINK, True)]
+    assert await _press_delete(fresh, components, USER) == [("defer",), ("delete", ALLOWED, 4242)]
+
+
+async def test_a_delete_press_survives_a_gone_message_and_failed_calls(
+    client, config, tmp_path, monkeypatch, caplog
+) -> None:
+    caplog.set_level("ERROR", logger="discord.ui.view")
+    fresh = await _restarted(config, tmp_path, monkeypatch)
+    components = LinkDeleteView(USER).to_components()
+    done = [("defer",), ("delete", ALLOWED, 4242)]
+    gone = _http_error(discord.NotFound, 404)
+    # Already deleted: what the member wanted, so nothing more is said.
+    assert await _press_delete(fresh, components, USER, delete_error=gone) == done
+    denied = _http_error(discord.Forbidden, 403)
+    assert await _press_delete(fresh, components, USER, delete_error=denied) == [
+        *done,
+        ("followup", bot_module.LINK_DELETE_FAILED, True),
+    ]
+    # An interaction that expired before the acknowledgement still deletes the message.
+    assert await _press_delete(fresh, components, USER, defer_error=gone) == done
+    # A channel that left the allowlist answers like every other button.
+    [(kind, _, ephemeral)] = await _press_delete(fresh, components, USER, at=555)
+    assert (kind, ephemeral) == ("refused", True)
+    assert not [r for r in caplog.records if r.name == "discord.ui.view"]
 
 
 async def test_linkclean_command_checks_access_before_changing_state(client) -> None:
