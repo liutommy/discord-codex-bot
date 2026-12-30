@@ -3196,6 +3196,8 @@ async def test_redo_puts_back_the_message_the_question_pointed_at(
         return pointed
 
     asked = NS(
+        id=1,
+        author=NS(display_name="me", id=USER),
         content="<@999> 整理一下影片大綱",
         embeds=[],
         attachments=[],

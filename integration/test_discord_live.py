@@ -486,6 +486,10 @@ async def test_history_reads(live: Live) -> None:
     last = json.loads(recent.splitlines()[-1])
     assert last["id"] == str(posted.id) and last["text"] == posted.content and last["you"] is True
     assert len(recent.splitlines()) <= channel_history.RECENT_COUNT
+    # The gateway names members without the privileged members intent.
+    assert [m.id for m in await channel_history._members(live.channel, user_ids=[bot_id])] == [
+        bot_id
+    ]
     today = posted.created_at.astimezone(channel_history.TAIPEI).strftime("%Y-%m-%d")
     for read in (
         f'around="{posted.id}" limit="1"',

@@ -19,7 +19,7 @@ LOGGER = logging.getLogger(__name__)
 # Answers examined per read, newest first: each costs a fetch (two with its question), and a
 # deleted answer or one without a readable question is skipped, so the scan has its own bound.
 MAX_SCAN = 16
-FETCH_ERRORS = (discord.HTTPException, aiohttp.ClientError, TimeoutError)
+FETCH_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)  # a timeout is an OSError
 EARLIER_TAG = re.compile(r'<earlier(?:\s+turns="([0-9]{1,8})")?\s*/>')
 
 
@@ -29,11 +29,13 @@ def requested_turns(text: str) -> int | None:
     return max(min(8, max(1, int(n or 4))) for n in requests) if requests else None
 
 
-async def download_images(groups, config: Config) -> tuple[list[Path], set[int]]:
-    """The images attached to `groups` of messages (oldest group first), and the groups with one
-    that could not be fetched. The newest group's come first, so the cap keeps the latest ones
-    ("剛剛那張圖"). On an error nothing is left on disk."""
-    images: list[Path] = []
+async def download_images(
+    groups, config: Config
+) -> tuple[list[tuple[int, discord.Attachment, Path]], set[int]]:
+    """The images attached to `groups` of messages (oldest group first), each with its group's
+    index, and the groups with one that could not be fetched. The newest group's come first, so
+    the cap keeps the latest ones ("剛剛那張圖"). On an error nothing is left on disk."""
+    images: list[tuple[int, discord.Attachment, Path]] = []
     failed: set[int] = set()
     seen: set[int] = set()
     try:
@@ -49,11 +51,12 @@ async def download_images(groups, config: Config) -> tuple[list[Path], set[int]]
                     if kind != "image":
                         continue
                     try:
-                        images.append(await download_attachment(attachment, suffix, config))
-                    except (*FETCH_ERRORS, OSError):
+                        path = await download_attachment(attachment, suffix, config)
+                        images.append((index, attachment, path))
+                    except FETCH_ERRORS:
                         failed.add(index)
     except BaseException:
-        for path in images:
+        for _, _, path in images:
             remove_request_dir(path)
         raise
     return images, failed
@@ -141,7 +144,7 @@ async def read_earlier(
         used += len(block) + 1
     kept.reverse()  # oldest first from here on
     # The bot's own answers count too (a generated picture).
-    images, failed = await download_images(
+    found_images, failed = await download_images(
         [(answer, member, quoted) for answer, member, quoted, _ in kept], config
     )
     blocks = []
@@ -153,4 +156,6 @@ async def read_earlier(
     if len(body) > config.link_max_chars:  # one turn alone over the budget
         LOGGER.info("Earlier Discord result truncated to %d characters", config.link_max_chars)
     body = truncate(body, config.link_max_chars)
-    return f'<RESULT kind="earlier" untrusted="true">\n{body}\n</RESULT>', images
+    return f'<RESULT kind="earlier" untrusted="true">\n{body}\n</RESULT>', [
+        path for _, _, path in found_images
+    ]

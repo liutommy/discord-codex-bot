@@ -529,8 +529,8 @@ which consolidates asynchronously and is not tied to Discord members.
 Every question also carries the channel's last 10 messages, whoever wrote them
 (`RECENT_MESSAGES`, `channel_history.py`), so the Bot can follow a conversation it was not part of.
 Each is cut at 800 characters. When the member replies to one of the Bot's own messages, that
-message comes along however old it is. `/codex new:True` and `/codex-wish` send none, and after
-`/codex-reset` only messages newer than the reset are sent. For anything older the model reads the
+message comes along however old it is. `/codex new:True` and `/codex-wish` send none (the 🔁 button on
+their answers does), and after `/codex-reset` only messages newer than the reset are sent. For anything older the model reads the
 channel itself with `<history before="…" after="…" around="…" author="…" query="詞|詞" limit="50"
 images="1"/>`: positions are message ids or Taipei times, a read returns at most 100 messages within
 `LINK_MAX_CHARS`, and at most 3 reads run per round. Discord gives bots no message search, so
