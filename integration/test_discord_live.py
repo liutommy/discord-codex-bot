@@ -40,7 +40,7 @@ from discord_codex_bot.codex import CodexResult
 from discord_codex_bot.config import load_config
 from discord_codex_bot.output import DISCORD_MESSAGE_LIMIT, split_discord_message
 from discord_codex_bot.summary import recent_messages
-from discord_codex_bot.ui import AnswerButton
+from discord_codex_bot.ui import AnswerButton, spoken
 from discord_codex_bot.wishes import Wish, WishNotice
 from integration.live import (
     NAMES,
@@ -468,6 +468,28 @@ async def test_wish_notice_delivery(live: Live) -> None:
     assert sent[0].reference is not None and sent[0].reference.message_id == question.id
     assert [u.id for u in sent[0].mentions] == [live.me]
     assert not sent[0].mention_everyone
+
+
+async def test_linkclean_reposts_a_message_with_its_text(live: Live) -> None:
+    """A message that carries text is reposted with it and deleted, and read back from Discord
+    the repost still counts as its author's words: that rests on the mention and the delete
+    button Discord returns with it."""
+    if not live.channel.permissions_for(live.channel.guild.me).manage_messages:
+        pytest.skip("without Manage Messages the original stays; the links-only test covers that")
+    text = f"{live.marker}：**看這個** {{}}\n> 第二行 @everyone"
+    original = await live.post(
+        text.format("https://example.com/dcb-text?utm_source=dcb"),
+        allowed_mentions=discord.AllowedMentions.none(),
+    )
+    async with asyncio.timeout(STEP_SECONDS * 2):
+        await live.client.on_message(AsMember(original))
+    assert await live.fetch(original.id) is None, "the original was not deleted"
+    [repost] = await live.after(original)
+    words = text.format("https://example.com/dcb-text")
+    assert repost.content == f"<@{live.me}>\n{words}"
+    assert not repost.mention_everyone and [u.id for u in repost.mentions] == [live.me]
+    author, said = spoken(repost)
+    assert (author.id, said) == (live.me, words)
 
 
 async def test_history_reads(live: Live) -> None:

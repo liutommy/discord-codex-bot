@@ -126,7 +126,7 @@ OPTIONAL = (
     Need(
         "manage_messages",
         "Manage Messages",
-        "link cleaning replaces a links-only message (without it the clean links are appended)",
+        "link cleaning replaces the member's message (without it the clean links are appended)",
     ),
     Need(
         "manage_threads",

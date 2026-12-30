@@ -1,14 +1,15 @@
 """Member-visible link cleaning: the tracking params out of links members share.
 
 The internal side — prompt and tracking ingest — is strip_tracking in links.py. This module is
-the member side: what counts as a "links-only" message (the shape B mode may delete) and the
-per-guild mode. The mode lives in SQLite, not .env: an operator who sees a bad rewrite changes
-it from a slash command without a rebuild.
+the member side: which messages can be reposted without changing their words, what counts as a
+"links-only" message (all that ``links`` mode replaces) and the per-guild mode. The mode lives
+in SQLite, not .env: an operator who sees a bad rewrite changes it from a slash command without
+a rebuild.
 
-Modes: ``all`` (default) replaces links-only messages and appends clean links under text
-messages; ``links`` only replaces links-only messages and never appends, so a message with
-text is left exactly as posted; ``off`` does nothing member-visible. Internal cleanup (prompt,
-tracking ingest) is not a mode: it always runs.
+Modes: ``all`` (default) replaces a message with a copy that has clean links, text included,
+and appends the clean links under one it must not replace; ``links`` only replaces links-only
+messages and never appends, so a message with text is left exactly as posted; ``off`` does
+nothing member-visible. Internal cleanup (prompt, tracking ingest) is not a mode: it always runs.
 
 The same store keeps two more per-guild knobs, both riding on the linkclean mode for
 delivery, so ``off`` silences them too. ``embedfix`` (embedfix.py): whether links are also
@@ -52,6 +53,10 @@ def snowflake_before(days: float, now: float | None = None) -> int:
 
 
 _WORD = re.compile(r"\w")
+# What a member may have typed right after a link with no space, which the URL pattern takes as
+# part of it: text in another script (`...?utm_source=mail這個好看`) and closing markdown (`_`
+# only at the end: inside, it is in most tracking params).
+_GLUED = re.compile(r"[^\x00-\x7f]|[*~|]|_+$")
 
 MODES = {"all": "全部清洗", "links": "只清洗純連結", "off": "全關"}
 DEFAULT_MODE = "all"
@@ -227,7 +232,7 @@ def run_of_links(urls: Sequence[str], spoiler: bool, inside_bars: bool = False) 
 
 
 def replacement(content: str, links: Sequence[Link]) -> tuple[str, list[str]]:
-    """The text that replaces a links-only message (before the author line), and the page
+    """The text that replaces a message (after the author line), and the page
     links that did not fit its previews, already spoilered as needed. The member's own links
     keep their places; further pages follow each one while the message has previews left.
     Inline pages exist only while the links alone leave previews free, so link i is then
@@ -245,6 +250,24 @@ def replacement(content: str, links: Sequence[Link]) -> tuple[str, list[str]]:
         rest = (*late, *link.more[len(inline) :])
         overflow += [deliver(url, link.spoiler or bars) for url in rest]
     return rewrite(content, runs), overflow
+
+
+def keeps_words(content: str, links: Sequence[Link]) -> bool:
+    """Whether `replacement` gives the member's message back with only its links changed. Not
+    when a link is in code, which shows it as typed; when cleaning would drop words typed right
+    after a link along with its tracking params; or when bars or further pages would go inside
+    `<link>` or `[label](link)`, which hold exactly one URL."""
+    if "`" in content:
+        return False
+    for link in links:
+        glued = _GLUED.findall(link.raw)
+        if any(link.raw.count(char) > link.clean.count(char) for char in glued):
+            return False
+    widened = {link.raw for link in links if link.spoiler or link.more}
+    return not any(
+        url in widened and content[:start].endswith(("<", "]("))
+        for start, _, url, _ in link_spans(content)
+    )
 
 
 def rewrite(content: str, runs: dict[tuple[str, bool], str]) -> str:
@@ -290,7 +313,7 @@ def overflow_messages(links: Sequence[str], first: int = 1) -> tuple[list[str], 
 
 def is_link_only(content: str, urls: list[str]) -> bool:
     """True when nothing but links, whitespace, punctuation and emoji remains — the message
-    whose whole content is the link, and the only shape B mode may delete. `urls` must be the
+    whose whole content is the link, and the only shape ``links`` mode replaces. `urls` must be the
     raw URLs as written (find_urls with clean=False), so they match the member's text."""
     rest = content
     for url in urls:

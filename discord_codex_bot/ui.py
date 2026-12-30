@@ -173,6 +173,23 @@ class LinkDeleteView(discord.ui.View):
         self.add_item(LinkDeleteButton(user_id))
 
 
+def spoken(message: discord.Message) -> tuple[Any, str]:
+    """Who wrote the words of `message`, and those words. Link cleaning posts a member's message
+    again as the Bot's, under a line that names the member: those words are the member's. Only
+    the Bot's own message with that member's delete button counts, so text that merely starts
+    with a mention cannot pass as someone else's."""
+    content = message.content or ""
+    header = re.match(r"<@([0-9]+)>\n", content)
+    if header is None or message.guild is None or message.author != message.guild.me:
+        return message.author, content
+    buttons = [item for row in message.components for item in getattr(row, "children", ())]
+    if f"inmu:delete-link:{header[1]}" in [getattr(item, "custom_id", None) for item in buttons]:
+        for user in message.mentions:
+            if user.id == int(header[1]):
+                return user, content[header.end() :]
+    return message.author, content
+
+
 class StyleModal(discord.ui.Modal, title="上傳個人風格"):
     """One Markdown file becomes the member's personal style. It exists because a slash-command
     option is a single line — fine for "條列、少於 100 字", useless for anything longer — so the

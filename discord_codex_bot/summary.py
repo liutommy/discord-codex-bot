@@ -8,6 +8,8 @@ from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import Any
 
+from .ui import spoken
+
 MAX_MESSAGES = 500
 DEFAULT_MESSAGES = 100
 TRANSCRIPT_MAX_CHARS = 40_000
@@ -23,16 +25,17 @@ def render_transcript(messages: Iterable[Any], max_chars: int = TRANSCRIPT_MAX_C
     message made up a message from another member. A message's text stays inside its string."""
     lines: list[str] = []
     for message in messages:
-        content = (message.content or "").strip()
+        author, content = spoken(message)
+        content = content.strip()
         attachments = len(getattr(message, "attachments", None) or [])
         embeds = len(getattr(message, "embeds", None) or [])
         if not content and not attachments and not embeds:
             continue
         line: dict[str, Any] = {
             "time": message.created_at.astimezone(TAIPEI).strftime("%m/%d %H:%M"),
-            "author": message.author.display_name,
+            "author": author.display_name,
         }
-        if message.author.bot:
+        if author.bot:
             line["bot"] = True
         line["text"] = content
         if attachments:
