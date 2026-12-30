@@ -1068,7 +1068,7 @@ internal link cleanup stays on.
 ## Operations
 
 A deployment where nothing starts by itself (firewall and probe first, a guard, a daily data
-refresh, a diagnosing wake from the Mac) is in [`deploy/orbstack/`](deploy/orbstack/README.md).
+refresh, automatic deploys of `main` with rollback, a diagnosing wake from the Mac) is in [`deploy/orbstack/`](deploy/orbstack/README.md).
 
 ```bash
 # Status

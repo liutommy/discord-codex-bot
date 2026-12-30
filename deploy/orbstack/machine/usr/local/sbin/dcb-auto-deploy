@@ -1,0 +1,56 @@
+#!/bin/bash
+# Every 2 min (dcb-auto-deploy.timer): deploy the tip of origin/main once its CI has passed.
+#   - .hold present, or the tip is already deployed ($DCB_STATEDIR/deployed): nothing to do
+#   - the tip's last deploy failed ($DCB_STATEDIR/deploy-failed): not tried again; push a fix, or
+#     run dcb-deploy <commit> by hand
+#   - a deploy of the tip was cut off twice (reboot, kill): recorded as failed, not tried again
+#   - every GitHub Actions check run named DCB_DEPLOY_CHECK on that commit must be a success; none,
+#     a running or a failed one, or an API error means no deploy, and the next run asks again
+# Only the tip counts, so merges that land close together become one deploy. The repository is
+# public: its check runs are read without a token. dcb-deploy does the deploy and the rollback.
+# Turn it off with: systemctl disable --now dcb-auto-deploy.timer
+set -uo pipefail
+. "${DCB_CONFIG:-/etc/default/dcb}"
+# Overridable only so the tests can run this script without root.
+sbin=${DCB_SBIN:-/usr/local/sbin}
+mkdir -p "$DCB_LOGDIR" "$DCB_STATEDIR"
+said="$DCB_STATEDIR/auto-deploy-said"
+say() {  # log a state once, not every 2 min
+    [ "$(cat "$said" 2>/dev/null)" = "$*" ] && return 0
+    printf '%s\n' "$*" > "$said"
+    echo "$(date '+%F %T') dcb-auto-deploy: $*" | tee -a "$DCB_LOGDIR/dcb-auto-deploy.log"
+}
+as_owner() { runuser -u "$DCB_USER" -- env HOME="/home/$DCB_USER" "$@"; }
+
+[ -e "$DCB_REPO/.hold" ] && exit 0
+tip=$(as_owner timeout 60 git -C "$DCB_REPO" ls-remote origin refs/heads/main 2>/dev/null | cut -f1)
+[[ $tip =~ ^[0-9a-f]{40}$ ]] || { say "cannot read origin/main"; exit 0; }
+[ "$tip" = "$(cat "$DCB_STATEDIR/deployed" 2>/dev/null)" ] && exit 0
+if [ "$tip" = "$(cut -d' ' -f1 "$DCB_STATEDIR/deploy-failed" 2>/dev/null)" ]; then
+    say "${tip:0:12} failed to deploy; waiting for a new commit (or dcb-deploy by hand)"; exit 0
+fi
+read -r a_sha a_n 2>/dev/null < "$DCB_STATEDIR/deploy-attempts" || { a_sha=""; a_n=0; }
+if [ "$a_sha" = "$tip" ] && [ "$a_n" -ge 2 ]; then
+    # Taken under the dcb-up lock: a deploy that still runs has not been cut off.
+    exec 9>"${DCB_LOCK_FILE:-/run/dcb-up.lock}"
+    flock -n 9 || exit 0
+    echo "$tip $(date '+%F %T') cut off $a_n times before it finished; not rolled back" > "$DCB_STATEDIR/deploy-failed"
+    say "${tip:0:12} was cut off $a_n times; not trying again"; exit 0
+fi
+
+url=$(as_owner git -C "$DCB_REPO" config --get remote.origin.url)
+slug=$(printf '%s\n' "${url%.git}" | sed -nE 's#^(https://github\.com/|git@github\.com:)([A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+)$#\2#p')
+[ -n "$slug" ] || { say "origin is not a GitHub repository"; exit 1; }
+verdict=$(curl -fsS -m 20 -G --data-urlencode "check_name=${DCB_DEPLOY_CHECK:-test}" -d per_page=100 \
+        "https://api.github.com/repos/$slug/commits/$tip/check-runs" 2>/dev/null \
+    | jq -r '[.check_runs[] | select(.app.slug == "github-actions")]
+        | if length == 0 then "missing"
+          elif any(.status != "completed") then "running"
+          elif all(.conclusion == "success") then "success"
+          else "failed" end' 2>/dev/null) || verdict=unreadable
+[ "$verdict" = success ] || { say "${tip:0:12}: CI ${verdict:-unreadable}; not deploying"; exit 0; }
+
+say "${tip:0:12}: CI success; deploying"
+"$sbin/dcb-deploy" "$tip"; rc=$?
+[ $rc -eq 3 ] && exit 0   # nothing changed; the next run tries again
+exit $rc

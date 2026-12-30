@@ -57,6 +57,10 @@ DCB_BOT_LOG_TZ=Asia/Taipei
 # $DCB_STATEDIR/wake-request, which the Mac's dcb-wake.sh turns into a diagnosing claude -p.
 DCB_WAKE_AFTER=600
 
+# dcb-auto-deploy: the GitHub Actions job that must have passed on a commit of main before it is
+# deployed (the job name in .github/workflows/ci.yml).
+DCB_DEPLOY_CHECK=test
+
 # Local LLM relay (deploy/orbstack/mac/dcb-llm-relay.py): the Mac keeps socat listeners on
 # 172.31.254.1 (the gateway of compose.yaml's llm network, bridge br-dcb-llm) at this port, and
 # dcb-firewall lets that bridge open connections to that address on this port and

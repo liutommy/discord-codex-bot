@@ -24,6 +24,7 @@
 # (--strict-mcp-config, no --mcp-config) and with mcp__* denied. The report file keeps the raw
 # request for the owner; the mailed report has token-shaped strings masked.
 # A wake suppressed by the daily cap sends one mail a day saying so (never silent).
+# A failed deploy recorded by dcb-deploy is mailed once, without waking Claude.
 # Config: ~/.config/dcb-wake/config (shell; example dcb-wake.config.example). State, log and
 # reports (prompt + output of each wake): ~/.local/state/dcb-wake/
 set -uo pipefail
@@ -112,6 +113,14 @@ send_mail() {  # send_mail <subject> <body>: through DCB_WAKE_NOTIFY; 0 = mailed
     [ -n "${DCB_WAKE_NOTIFY:-}" ] || return 1
     printf '%s\n' "$2" | "${DCB_WAKE_NOTIFY[@]}" "$1" >> "$LOG" 2>&1
 }
+redact() {  # mask token-shaped strings before the report leaves the Mac
+    perl -pe '
+        s/\b(Bearer|Bot)\s+(?=[\w.~+\/=-]*\d)[\w.~+\/=-]{20,}/$1 [redacted]/g;
+        s/(\b[\w-]*(?:token|secret|password|passwd|api[_-]?key)[\w-]*["\x27]?\s*[=:]\s*["\x27]?)[^\s"\x27,]+/$1\[redacted]/gi;
+        s/\b[\w-]{24,}\.[\w-]{6}\.[\w-]{27,}/[redacted]/g;
+        s/\bsk-[\w-]{20,}/[redacted]/g;
+    '
+}
 defer() {  # log a deferral at most every 10 min
     local last
     last=$(cat "$STATE/last-defer-log" 2>/dev/null || echo 0)
@@ -132,12 +141,32 @@ write_atomic() {  # write_atomic <file> <value>: temp file + mv, so a reader nev
     printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$1" 2>/dev/null || { rm -f "$tmp"; return 1; }
 }
 
+deploy_notice() {  # mail a failed deploy ($DCB_STATEDIR/deploy-failed) once; wakes nobody
+    local rec sent
+    rec=$(run_limited 60 orb -m "$DCB_WAKE_MACHINE" -u root \
+        sh -c 'test ! -e "$1" || head -c 1000 -- "$1"' sh "$DCB_WAKE_STATEDIR/deploy-failed" 2>/dev/null | tr -d '\000') || return 0
+    [ -n "$rec" ] || return 0
+    [ "$rec" = "$(cat "$STATE/deploy-mailed" 2>/dev/null)" ] && return 0
+    if ! sent=$(read_num "$STATE/deploy-mails-$day") || [ "$sent" -ge "$DCB_WAKE_MAX_PER_DAY" ]; then
+        defer "failed deploy not mailed: daily cap ($DCB_WAKE_MAX_PER_DAY) reached or its counter is unreadable"; return 0
+    fi
+    # Counted before the mail, marked as mailed after it: a mail that fails is tried again, within the cap.
+    write_atomic "$STATE/deploy-mails-$day" $(( sent + 1 )) || { log "ERROR cannot count the deploy mail in $STATE; not mailed"; return 0; }
+    if send_mail "[dcb-deploy] $day deploy failed" "$(printf 'A deploy on the machine "%s" failed. It is not tried again until main has a new commit.\n\n%s\n\nLog: /var/log/dcb/dcb-deploy.log on the machine.' "$DCB_WAKE_MACHINE" "$rec" | redact)"; then
+        write_atomic "$STATE/deploy-mailed" "$rec" || log "WARN cannot record the deploy mail"
+        log "failed deploy mailed"
+    else
+        log "WARN failed deploy could not be mailed"
+    fi
+}
+
 day=$(date +%F)
 count_file="$STATE/wakes-$day"
 if [ "$mode" = test ]; then
     req="test 0min test wake requested by hand"
     reasons="- TEST：這是手動要求的測試喚醒。只確認你看得到 machine 的狀態（例如 docker ps），並照下面「完成後」的第 2、3 步回報；不要執行任何修復或重啟。"
 else
+    deploy_notice
     # At most 4097 bytes are read: one more than the cap, so an oversize request is told from one of exactly the cap.
     # A missing request is exit 0 inside the machine; any other status (orb down, the machine
     # stopped, the 60 s limit) is a read failure, logged rather than taken for "no request".
@@ -202,7 +231,7 @@ else
         log "ERROR cannot record the wake in $STATE; not waking"; exit 1
     fi
 fi
-find "$STATE" -maxdepth 1 \( -name 'wakes-*' -o -name 'cap-mailed-*' -o -name 'garbled-mailed-*' \) -mtime +7 -delete 2>/dev/null
+find "$STATE" -maxdepth 1 \( -name 'wakes-*' -o -name 'cap-mailed-*' -o -name 'garbled-mailed-*' -o -name 'deploy-mails-*' \) -mtime +7 -delete 2>/dev/null
 find "$STATE/reports" -name 'wake-*.txt' -mtime +60 -delete 2>/dev/null
 if [ "$mode" = test ]; then first=test; else first=$(printf '%s\n' "$reasons" | head -1 | sed 's/^- //; s/（.*//'); fi
 
@@ -277,15 +306,6 @@ rc=$?
 echo "# exit $rc at $(date '+%F %T')" >> "$report"
 rm -f "$prompt"
 log "DONE rc=$rc $report"
-
-redact() {  # mask token-shaped strings before the report leaves the Mac
-    perl -pe '
-        s/\b(Bearer|Bot)\s+(?=[\w.~+\/=-]*\d)[\w.~+\/=-]{20,}/$1 [redacted]/g;
-        s/(\b[\w-]*(?:token|secret|password|passwd|api[_-]?key)[\w-]*["\x27]?\s*[=:]\s*["\x27]?)[^\s"\x27,]+/$1\[redacted]/gi;
-        s/\b[\w-]{24,}\.[\w-]{6}\.[\w-]{27,}/[redacted]/g;
-        s/\bsk-[\w-]{20,}/[redacted]/g;
-    '
-}
 
 if [ -n "${DCB_WAKE_NOTIFY:-}" ]; then
     subject="[dcb-wake] $day $first"

@@ -18,11 +18,12 @@ Mac side.
 | `machine/usr/local/sbin/dcb-probe` | Positive control for the firewall, run from each network it is given: blocked targets must be unreachable, public ones reachable, and every subnet must lie in the Docker pool, except compose.yaml's llm network (`172.31.254.0/24`), accepted only on its bridge `br-dcb-llm`. |
 | `machine/usr/local/sbin/dcb-up` | The only path to "up": firewall, compose config check (every service `restart: "no"`), probe from every project network, `compose up -d`, then the containers' restart policies. Also refuses external and non-bridge networks, and any service that sets `network_mode`. A gate whose tool fails (`jq`, `docker inspect`) counts as failed, never as "nothing found": a running stack is stopped. Stops a running stack when the firewall fails or the probe finds a leak. |
 | `machine/usr/local/sbin/dcb-guard` | Every 2 minutes: re-applies the firewall, starts missing services and restarts a bot unhealthy for too long (both through `dcb-up`), gives up after repeated crashes, flags gateway anomalies, and writes the wake request (below). |
-| `machine/usr/local/sbin/dcb-deploy` | `dcb-deploy <merge commit>`: fast-forwards the checkout to that commit, builds as the checkout owner, runs `dcb-up --manual` and checks that the bot is healthy and connected. |
+| `machine/usr/local/sbin/dcb-deploy` | `dcb-deploy <merge commit>`: fast-forwards the checkout to that commit, builds as the checkout owner, runs `dcb-up --manual` and checks that the bot is healthy and connected. When that fails it puts the last good commit and its images back (below). |
+| `machine/usr/local/sbin/dcb-auto-deploy` | Every 2 minutes: runs `dcb-deploy` for the tip of `main` once its CI has passed (below). |
 | `machine/usr/local/sbin/dcb-data-refresh` | 05:00 daily: runs the one-shot `data-refresh` service (`docker compose --profile refresh run --rm data-refresh`) behind the same lock, firewall and probe gates as `dcb-up`. Never builds an image and never restarts the bot, which reloads the generated data itself. |
 | `machine/usr/local/sbin/dcb-backup-export` | Encrypts the newest `backups/*.tar.gz` to the offsite recipient (`/etc/offsite-backup/recipient.pub`) and writes only ciphertext to stdout, for an offsite copy pulled from the Mac. |
 | `machine/usr/local/share/dcb-probe/` | The probe image (alpine with netcat and dig) that `dcb-probe` builds on demand. |
-| `machine/etc/systemd/system/` | `dcb-firewall.service` (before `docker.service`, which requires it through `docker.service.d/10-dcb-firewall.conf`), `dcb-up.timer` (boot and every 5 min), `dcb-guard.timer` (every 2 min), `dcb-data-refresh.timer` (05:00 Asia/Taipei, catches up after downtime). |
+| `machine/etc/systemd/system/` | `dcb-firewall.service` (before `docker.service`, which requires it through `docker.service.d/10-dcb-firewall.conf`), `dcb-up.timer` (boot and every 5 min), `dcb-guard.timer` (every 2 min), `dcb-data-refresh.timer` (05:00 Asia/Taipei, catches up after downtime), `dcb-auto-deploy.timer` (every 2 min). |
 | `machine/etc/docker/daemon.json` | Fixed address pool and bridge range (must match `DCB_POOL_NETS`, `DCB_POOL_PREFIX` and `DCB_BIP_NET`), public DNS resolvers for containers, log limits. |
 | `machine/etc/logrotate.d/dcb` | Weekly rotation of `/var/log/dcb/*.log`. |
 | `dcb.default.example` | Every setting the scripts read, installed as `/etc/default/dcb`. |
@@ -53,6 +54,34 @@ or an inconclusive probe both skip the run) after the firewall has been applied,
 `compose run`. The last line it prints must be `data-refresh: changed ...` or
 `data-refresh: unchanged ...`; anything else counts as a failure.
 While the checkout has a `.hold` file the refresh does nothing.
+
+### Automatic deploys
+
+A commit merged to `main` goes live without a manual step. `dcb-auto-deploy` reads the tip of
+`origin/main`; when it is not deployed yet, it asks the GitHub API for the commit's GitHub Actions
+check runs named `DCB_DEPLOY_CHECK` (the `test` job of `.github/workflows/ci.yml`). It calls
+`dcb-deploy` only when there is at least one and all of them succeeded. The repository is public, so
+no token is needed. GitHub does not have to reach the machine, and no Actions runner is installed on
+it: a runner of a public repository could be made to run a stranger's pull request.
+
+- **Anything pushed to `main` goes live** once CI passes, a direct push included.
+- **Several merges close together** become one deploy: only the tip counts.
+- **Each deploy restarts the bot.** The bot does not wait for answers in progress, so they are lost.
+- **`.hold`** in the checkout stops automatic deploys. `systemctl disable --now
+  dcb-auto-deploy.timer` turns them off for good; `dcb-deploy <commit>` by hand keeps working.
+- **Files under `deploy/orbstack/`** are not installed by a deploy: see "Update the machine".
+
+`dcb-deploy` keeps the last good version: its commit in `$DCB_STATEDIR/deployed`, its images under
+the tag `:last-good`. When the build, `dcb-up` or the health check fails, it resets the checkout to
+that commit, retags the images and starts the stack through `dcb-up` again. Volumes and state files
+are not rolled back, so a commit that changes a stored format has to stay readable by the previous
+version. A network outage that starts during a deploy counts as a failure too.
+
+The failed commit is written to `$DCB_STATEDIR/deploy-failed` with the reason. It is not deployed
+automatically again; push a fix, or run `dcb-deploy <commit>` once the cause is gone. The Mac's
+`dcb-wake.sh` mails the line once through `DCB_WAKE_NOTIFY` (at most `DCB_WAKE_MAX_PER_DAY` such
+mails a day) and does not wake Claude for it. A deploy cut off by a reboot is repeated once. When
+that one is cut off too, the commit counts as failed, without a rollback.
 
 ### Wake requests
 
@@ -197,7 +226,7 @@ Edit `/etc/default/dcb` (every `<...>` placeholder), then:
 systemctl daemon-reload
 systemctl enable dcb-firewall.service
 systemctl restart docker            # picks up daemon.json and the firewall dependency
-systemctl enable --now dcb-up.timer dcb-guard.timer dcb-data-refresh.timer
+systemctl enable --now dcb-up.timer dcb-guard.timer dcb-data-refresh.timer dcb-auto-deploy.timer
 ```
 
 Create the checkout's `compose.override.yaml` (above) before the first `dcb-up`; `touch .hold` in
@@ -228,6 +257,16 @@ take effect at their next run. Change `daemon.json` only deliberately: it needs
 `systemctl restart docker`, which stops every container. Use `systemctl reload dcb-firewall` to
 re-apply rules; `restart` would restart Docker too.
 
+Adding automatic deploys to an existing machine: install `dcb-deploy`, `dcb-auto-deploy` and the
+two `dcb-auto-deploy` units, and `mac/dcb-wake.sh` on the Mac. Then deploy the tip of `main` once by
+hand, which records the last good version, and enable the timer:
+
+```sh
+systemctl daemon-reload
+dcb-deploy <tip of main>
+systemctl enable --now dcb-auto-deploy.timer
+```
+
 Moving from the earlier `dcb-daily-rebuild` wrapper:
 
 ```sh
@@ -239,7 +278,7 @@ systemctl enable --now dcb-data-refresh.timer
 ```
 
 `dcb-deploy` no longer resets generated data files in the checkout, because nothing writes them
-there any more. Any tracked local change in the checkout stops the deploy before `git fetch`
+there any more. Any tracked local change in the checkout stops the deploy before the fast-forward
 (`tracked local changes`); run `git checkout -- <file>` once to restore leftover files.
 
 ## Install on the Mac

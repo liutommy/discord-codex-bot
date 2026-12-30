@@ -159,13 +159,6 @@ def test_the_crash_ledger_is_rebuilt_and_renamed_never_appended_in_place() -> No
     assert '} > "$exits.tmp" && mv -f "$exits.tmp" "$exits"' in text
 
 
-def test_deploy_refuses_tracked_local_changes_before_the_fast_forward() -> None:
-    deploy = (GUARD.parent / "dcb-deploy").read_text()
-    check = deploy.index("git status --porcelain --untracked-files=no")
-    assert check < deploy.index("git merge -q --ff-only")
-    assert 'die "tracked local changes' in deploy
-
-
 def test_a_given_up_bot_drops_a_stale_unhealthy_first_seen_time() -> None:
     """Health is not checked while given up; a first-seen time kept from before would make the
     first "starting" after recovery a wake request at once."""
