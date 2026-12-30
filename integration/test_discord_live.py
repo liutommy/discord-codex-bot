@@ -151,12 +151,25 @@ class Live:
                 return None
 
 
+# Where the run notes its preflight and cleanup results; integration.yml prints it to the log
+# and the run's summary page after pytest, pass or fail.
+REPORT = "DISCORD_LIVE_REPORT"
+
+
 def _summary(line: str) -> None:
-    """A line in the workflow run's summary page, when there is one."""
-    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    path = os.environ.get(REPORT)
     if path:
-        with open(path, "a", encoding="utf-8") as summary:
-            summary.write(line + "\n")
+        with open(path, "a", encoding="utf-8") as report:
+            report.write(line + "\n")
+
+
+async def _ours_since(client: DiscordCodexClient, channel, started: int) -> list[discord.Message]:
+    async with asyncio.timeout(STEP_SECONDS * 4):
+        return [
+            message
+            async for message in channel.history(after=discord.Object(id=started), limit=200)
+            if client.user is not None and message.author.id == client.user.id
+        ]
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
@@ -205,25 +218,24 @@ async def live(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Live]:
         finally:
             # Every message the test bot posted in the channel during the run, whichever
             # feature posted it.
-            deleted, left = 0, 0
+            deleted, left, problem = 0, None, ""
             if channel is not None:
-                with contextlib.suppress(discord.HTTPException, TimeoutError):
-                    async with asyncio.timeout(STEP_SECONDS * 4):
-                        async for message in channel.history(
-                            after=discord.Object(id=started), limit=200
-                        ):
-                            if client.user is not None and message.author.id == client.user.id:
-                                try:
-                                    await message.delete()
-                                    deleted += 1
-                                except discord.HTTPException:
-                                    left += 1
+                try:
+                    for message in await _ours_since(client, channel, started):
+                        with contextlib.suppress(discord.NotFound):
+                            await message.delete()
+                        deleted += 1
+                    # Read the channel again: what is still there is what the cleanup missed.
+                    left = len(await _ours_since(client, channel, started))
+                except (discord.HTTPException, TimeoutError) as error:
+                    problem = type(error).__name__
             await client.close()
             with contextlib.suppress(asyncio.CancelledError, TimeoutError):
                 await asyncio.wait_for(runner, STEP_SECONDS)
-            _summary(f"Cleanup: deleted {deleted} test message(s), {left} left in the channel.")
-            if left:
-                pytest.fail(f"{left} test message(s) could not be deleted from the test channel")
+            outcome = f"{left} left in the test channel" if left is not None else problem
+            _summary(f"Cleanup: deleted {deleted} test message(s); {outcome}.")
+            if left != 0 and channel is not None:
+                pytest.fail(f"test messages left in the test channel: {left or problem}")
 
 
 async def test_preflight_permissions_and_intents(live: Live) -> None:
