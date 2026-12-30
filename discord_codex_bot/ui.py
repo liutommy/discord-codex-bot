@@ -19,7 +19,7 @@ NOT_YOURS = "這不是你的回答，按鈕只有發問的人能用。"
 CANCEL_TIMEOUT_SECONDS = 900
 CANCELLED = "⛔ 已取消。"
 STYLE_MODAL_TIMEOUT = 600
-_ACTIONS = {"redo": ("重答", "🔁"), "remember": ("記住", "👍")}
+_ACTIONS = {"redo": ("再答", "🔁"), "remember": ("記住", "👍")}
 
 
 class CancelView(discord.ui.View):
