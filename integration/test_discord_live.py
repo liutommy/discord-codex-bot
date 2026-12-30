@@ -188,6 +188,11 @@ async def live(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Live]:
                 channel = client.get_channel(settings.channel_id) or await client.fetch_channel(
                     settings.channel_id
                 )
+            # Before any test posts: a channel ID from another guild must stop every test,
+            # not only the preflight, or they would post there past the Bot's access checks.
+            guild_id = getattr(getattr(channel, "guild", None), "id", None)
+            if guild_id != settings.guild_id:
+                pytest.fail("the test channel is not in the test guild")
             yield Live(client, settings, channel, run_marker(os.environ), alerts)
         finally:
             # Every message the test bot posted in the channel during the run, whichever
@@ -212,7 +217,6 @@ async def test_preflight_permissions_and_intents(live: Live) -> None:
     its own messages needs no permission, so the live link-cleaning test cannot prove Manage
     Messages works on a member's message: this check is what shows it is granted."""
     guild = live.channel.guild
-    assert guild.id == live.settings.guild_id, "the test channel is not in the test guild"
     missing, optional = permission_gaps(live.channel.permissions_for(guild.me))
     assert not missing, f"the test bot lacks, in the test channel: {describe(missing)}"
     if optional:
