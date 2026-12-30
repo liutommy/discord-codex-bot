@@ -1033,7 +1033,10 @@ before deleting the original. Emoji and punctuation are preserved. A link-only r
 reposted as a reply to the same message, so it stays in its conversation. Attachments,
 stickers, forwards, thread starters and oversized replacements keep the original; clean links
 are appended instead. Without Manage Messages, clean links are always appended. If deletion fails,
-both messages may remain. The switch controls visible reposts; internal link cleanup stays on.
+both messages may remain. Every message the Bot posts this way carries a 🗑️ button that deletes
+that one message; only the member who shared the link can use it, and it keeps working after a
+restart (the button's custom_id carries the member's ID). The switch controls visible reposts;
+internal link cleanup stays on.
 
 ## Operations
 
