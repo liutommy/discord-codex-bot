@@ -29,6 +29,36 @@ def requested_turns(text: str) -> int | None:
     return max(min(8, max(1, int(n or 4))) for n in requests) if requests else None
 
 
+async def download_images(groups, config: Config) -> tuple[list[Path], set[int]]:
+    """The images attached to `groups` of messages (oldest group first), and the groups with one
+    that could not be fetched. The newest group's come first, so the cap keeps the latest ones
+    ("剛剛那張圖"). On an error nothing is left on disk."""
+    images: list[Path] = []
+    failed: set[int] = set()
+    seen: set[int] = set()
+    try:
+        for index in range(len(groups) - 1, -1, -1):
+            for message in groups[index]:
+                for attachment in message.attachments if message is not None else ():
+                    if attachment.id in seen or len(images) >= config.max_attachments:
+                        continue
+                    seen.add(attachment.id)
+                    kind, suffix = validate_attachment(
+                        attachment.content_type, attachment.filename, attachment.size, config
+                    )
+                    if kind != "image":
+                        continue
+                    try:
+                        images.append(await download_attachment(attachment, suffix, config))
+                    except (*FETCH_ERRORS, OSError):
+                        failed.add(index)
+    except BaseException:
+        for path in images:
+            remove_request_dir(path)
+        raise
+    return images, failed
+
+
 async def read_earlier(
     channel,
     message_ids: list[int],
@@ -109,36 +139,16 @@ async def read_earlier(
             break
         kept.append((answer, member, quoted, block))
         used += len(block) + 1
-    # Images newest turn first, so the cap keeps the latest ones ("剛剛那張圖"); the bot's own
-    # answers count too (a generated picture). The text stays oldest first.
     kept.reverse()  # oldest first from here on
-    images, notes, seen = [], {}, set()
-    try:
-        for index in range(len(kept) - 1, -1, -1):
-            answer, member, quoted, _ = kept[index]
-            for message in (answer, member, quoted):
-                for attachment in message.attachments if message is not None else ():
-                    if attachment.id in seen or len(images) >= config.max_attachments:
-                        continue
-                    seen.add(attachment.id)
-                    kind, suffix = validate_attachment(
-                        attachment.content_type, attachment.filename, attachment.size, config
-                    )
-                    if kind != "image":
-                        continue
-                    try:
-                        images.append(await download_attachment(attachment, suffix, config))
-                    except (*FETCH_ERRORS, OSError):
-                        notes[index] = "（較早訊息的一張圖片無法下載）"
-    except BaseException:
-        for path in images:
-            remove_request_dir(path)
-        raise
+    # The bot's own answers count too (a generated picture).
+    images, failed = await download_images(
+        [(answer, member, quoted) for answer, member, quoted, _ in kept], config
+    )
     blocks = []
     for index, (_, _, _, block) in enumerate(kept):
         blocks.append(block)
-        if index in notes:
-            blocks.append(notes[index])
+        if index in failed:
+            blocks.append("（較早訊息的一張圖片無法下載）")
     body = "\n".join(blocks) or "No earlier turns found in this member's current conversation."
     if len(body) > config.link_max_chars:  # one turn alone over the budget
         LOGGER.info("Earlier Discord result truncated to %d characters", config.link_max_chars)
