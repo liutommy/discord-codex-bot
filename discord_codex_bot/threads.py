@@ -41,7 +41,7 @@ class ThreadStore:
         self._by_key: dict[str, dict[str, float | str | bool]] = {}
         self._by_message: dict[str, dict[str, str]] = {}
         self._pending: list[dict[str, str | float]] = []  # key, thread_id, at
-        # key -> the newest answer id when that member last ran /reset there: <earlier/> reads
+        # key -> the newest message id when that member last ran /reset there: <earlier/> reads
         # only answers after it (Discord ids grow with time), keyed and legacy entries alike.
         self._resets: dict[str, int] = {}
         self._load()
@@ -217,10 +217,15 @@ class ThreadStore:
         while len(self._by_message) > MAX_MESSAGE_LINKS:
             del self._by_message[next(iter(self._by_message))]
 
-    def forget(self, key: str) -> bool:
-        # /reset clears the context <earlier/> reads too: every answer recorded so far, with or
-        # without a key, falls behind the cutoff.
-        known = [int(mid) for mid in self._by_message]
+    def reset_at(self, key: str) -> int:
+        """The message id up to which that member's /reset cleared the channel; 0 for never."""
+        return self._resets.get(key, 0)
+
+    def forget(self, key: str, at: int = 0) -> bool:
+        # /reset clears the context <earlier/> and RECENT_MESSAGES read too: every answer recorded
+        # so far, with or without a key, and every message up to the command (`at`, its id) falls
+        # behind the cutoff.
+        known = [at, *(int(mid) for mid in self._by_message)]
         self._resets[key] = max([self._resets.get(key, 0), *known])
         entry = self._by_key.pop(key, None)
         if entry is None:

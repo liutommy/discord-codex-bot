@@ -25,6 +25,7 @@ from . import agy as agy_module
 from . import (
     apis,
     cardscan,
+    channel_history,
     characters,
     earlier,
     embedfix,
@@ -528,13 +529,14 @@ READ_TAGS = (
     sandbox.RUN_TAG,
     apis.API_TAG,
     earlier.EARLIER_TAG,
+    channel_history.HISTORY_TAG,
     xsearch.XSEARCH_TAG,
     cardscan.CARDSCAN_TAG,
 )
 # A read tag in a shape its parser does not take. Still a request — answered with the reason, so
 # the model can send it again — never an answer to post with the raw tag in it.
 _READ_ATTRS = r'(?:(?:[^<>"]|"[^"]{0,2000}"){0,4000}|[^<>]{0,2500})'  # stray quote: the plain one
-_READ_NAME = r"(?:search|recall|fetch|web|api|earlier|xsearch|cardscan)(?![a-z_])"
+_READ_NAME = r"(?:search|recall|fetch|web|api|earlier|history|xsearch|cardscan)(?![a-z_])"
 BROKEN_READ = re.compile(
     # A <run> body goes to its </run> but never past the next <run>: an answer full of unclosed
     # ones would otherwise be read to the end again from each of them.
@@ -584,6 +586,11 @@ def unserved_reads(answer: str, config: Config, has_apis: bool) -> list[str]:
     limits = (
         ("fetch", len(extract_fetch_tags(answer)), config.link_max_urls),
         ("api", len(calls) if has_apis else 0, apis.MAX_CALLS_PER_ROUND),
+        (
+            "history",
+            len(channel_history.requested(answer)),
+            channel_history.MAX_READS_PER_ROUND,
+        ),
         (
             "run",
             len(tags.findall(sandbox.RUN_TAG, answer)) if sandbox.available(config) else 0,
@@ -1868,6 +1875,42 @@ class DiscordCodexClient(discord.Client):
             raise
         return "\n\n".join(blocks)
 
+    def _readable(self, guild_id: int | None, channel_id: int | None, given=None):
+        """The channel a member asked in, for Discord reads, which never leave it whatever object
+        came with the request; None in a DM or when it is not that channel."""
+        channel = given or self.get_channel(channel_id)
+        if (
+            guild_id is None
+            or getattr(channel, "id", None) != channel_id
+            or getattr(getattr(channel, "guild", None), "id", None) != guild_id
+        ):
+            return None
+        return channel
+
+    async def _recent(
+        self,
+        guild_id: int | None,
+        channel_id: int | None,
+        user_id: int,
+        before: int,
+        given=None,
+        replied: discord.Message | None = None,
+    ) -> str:
+        """RECENT_MESSAGES for a question asked at the id `before`: the channel's latest messages
+        since the member's /reset, and `replied`, one of the Bot's own the member replied to,
+        however old. Callers read it before anything slow: link cleaning may be about to delete
+        the message the question is about and post it again, under an id after the question's."""
+        channel = self._readable(guild_id, channel_id, given)
+        if channel is None:
+            return ""
+        return await channel_history.recent(
+            channel,
+            before,
+            self.user.id if self.user is not None else 0,
+            since=self.threads.reset_at(ThreadStore.key(guild_id, channel_id, user_id)),
+            replied=replied,
+        )
+
     async def _answer(
         self,
         prompt: str,
@@ -1887,6 +1930,7 @@ class DiscordCodexClient(discord.Client):
         conversation_channel=None,
         replied_to: int | None = None,
         fresh: bool = False,
+        recent: str = "",
         message_id: int | None = None,
         wish: bool = False,
         earlier_threads: Sequence[str] = (),
@@ -1901,6 +1945,7 @@ class DiscordCodexClient(discord.Client):
         from the routed target gets instead of the target's thread. The result's `via` is what
         answered. `conversation_channel` and `replied_to` scope Discord history reads even when
         the chosen backend cannot resume that conversation; `fresh` suppresses those reads.
+        `recent` is the prompt's RECENT_MESSAGES (`_recent`), "" for none.
         `wish` opens a wish conversation (the wish command); a later turn is one when the thread
         it resumes, or an earlier thread of its routed conversation (`earlier_threads`, set when
         the router moved it to another backend), was marked by a wish-mode answer. `entry` says
@@ -1984,6 +2029,8 @@ class DiscordCodexClient(discord.Client):
             else []
         )
         earlier_trusted = self.threads.keyed_answers(earlier_key) if earlier_ids else set()
+        channel = self._readable(guild_id, channel_id, conversation_channel)
+        bot_id = self.user.id if self.user is not None else 0
 
         async def next_spare():
             nonlocal spares
@@ -2154,6 +2201,7 @@ class DiscordCodexClient(discord.Client):
                 files=files,
                 speaker=user_id,  # shared reply threads: who said it (harvest, digest)
                 entry=entry,
+                recent=recent,
             )
             # On-demand reads (search snippets / paged recall): the Bot executes the request and
             # feeds the result back into the same thread. Bounded by MEMORY_RECALL_ROUNDS.
@@ -2177,6 +2225,9 @@ class DiscordCodexClient(discord.Client):
                 runs = sandbox.extract_runs(result.text) if sandbox.available(self.config) else []
                 api_calls = apis.extract_api_calls(result.text) if self.apis else []
                 earlier_turns = earlier.requested_turns(result.text)
+                history_reads = channel_history.requested(result.text)[
+                    : channel_history.MAX_READS_PER_ROUND
+                ]
                 scans = (
                     cardscan.extract_requests(result.text) if cardscan.enabled(self.config) else []
                 )
@@ -2190,6 +2241,7 @@ class DiscordCodexClient(discord.Client):
                     or runs
                     or api_calls
                     or earlier_turns
+                    or history_reads
                     or unserved
                 ):
                     break
@@ -2260,24 +2312,30 @@ class DiscordCodexClient(discord.Client):
                     blocks.append(f'<LINK url="{url}">\n{fetched}\n</LINK>')
                     extra.extend(shots)
                 if earlier_turns is not None:
-                    channel = conversation_channel or self.get_channel(channel_id)
-                    if (
-                        getattr(channel, "id", None) != channel_id
-                        or getattr(getattr(channel, "guild", None), "id", None) != guild_id
-                        or guild_id is None
-                    ):
-                        channel = None
                     block, downloaded = await earlier.read_earlier(
                         channel,
                         earlier_ids,
                         user_id,
-                        self.user.id if self.user is not None else 0,
+                        bot_id,
                         earlier_turns,
                         replace(
                             self.config,
                             max_attachments=max(0, self.config.max_attachments - len(extra)),
                         ),
                         earlier_trusted,
+                    )
+                    blocks.append(block)
+                    earlier_images.extend(downloaded)
+                    extra.extend(downloaded)
+                for wanted_history in history_reads:
+                    block, downloaded = await channel_history.read_history(
+                        channel,
+                        wanted_history,
+                        bot_id,
+                        replace(
+                            self.config,
+                            max_attachments=max(0, self.config.max_attachments - len(extra)),
+                        ),
                     )
                     blocks.append(block)
                     earlier_images.extend(downloaded)
@@ -3291,6 +3349,16 @@ class DiscordCodexClient(discord.Client):
                     return question, message.content
         return recover_exchange(message.content)
 
+    def _asked_at(self, answer, asked, pointed) -> int:
+        """The id at which the question behind `answer` was asked, so a redo reads the channel as
+        it was then: the member's message (behind another redo's answer, `asked` is the Bot's and
+        replies to it), else the slash command that Discord records on its answer."""
+        for message in (asked, pointed):
+            if message is not None and message.author != self.user:
+                return message.id
+        origin = asked or answer
+        return getattr(getattr(origin, "interaction_metadata", None), "id", None) or origin.id
+
     async def handle_answer_button(
         self, interaction: discord.Interaction, action: str, user_id: int
     ) -> None:
@@ -3338,6 +3406,17 @@ class DiscordCodexClient(discord.Client):
         if reason:  # after the public defer, so the refusal is public too (as on_message)
             await interaction.followup.send(reason)
             return
+        recent = await self._recent(
+            interaction.guild_id,
+            interaction.channel_id,
+            user_id,
+            self._asked_at(interaction.message, asked, pointed),
+            interaction.channel,
+            # Asked by replying to one of the Bot's messages: that one belongs to the question.
+            pointed
+            if pointed is not None and pointed.author == self.user != asked.author
+            else None,
+        )
         if asked is not None:
             previews = await self._previews(asked, pointed)
         routed = await self._route(
@@ -3371,6 +3450,7 @@ class DiscordCodexClient(discord.Client):
                 channel_id=interaction.channel_id,
                 conversation_channel=interaction.channel,
                 replied_to=getattr(interaction.message, "id", None),
+                recent=recent,
                 previews=previews,
                 entry=REDO_ENTRY,
                 **self._routed_kw(routed),
@@ -5446,7 +5526,7 @@ class DiscordCodexClient(discord.Client):
             await interaction.response.send_message(reason, ephemeral=True)
             return
         key = ThreadStore.key(interaction.guild_id, interaction.channel_id, interaction.user.id)
-        forgot = self.threads.forget(key)
+        forgot = self.threads.forget(key, interaction.id)
         await interaction.response.send_message(
             "已清除你在此頻道的對話脈絡。" if forgot else "此頻道沒有你的進行中對話。",
             ephemeral=True,
@@ -5528,6 +5608,15 @@ class DiscordCodexClient(discord.Client):
         model = self._model(interaction.guild_id, interaction.user.id)
         resume = "" if new else self.threads.current(key, plain=plain, model=model)
         await interaction.response.defer(thinking=True)
+        recent = ""
+        if not new:
+            recent = await self._recent(
+                interaction.guild_id,
+                interaction.channel_id,
+                interaction.user.id,
+                interaction.id,
+                interaction.channel,
+            )
         # An effort given here is the member's for this message: the conversation stays on its
         # model (no Jev, no move) and only the effort changes.
         routed = await self._route(
@@ -5563,6 +5652,7 @@ class DiscordCodexClient(discord.Client):
                     on_delta=on_delta,
                     channel_id=interaction.channel_id,
                     conversation_channel=interaction.channel,
+                    recent=recent,
                     fresh=new,
                     wish=wish,
                     entry=entry,
@@ -5685,6 +5775,14 @@ class DiscordCodexClient(discord.Client):
         if reason:
             await message.reply(reason, mention_author=False)
             return
+        recent = await self._recent(
+            guild_id,
+            message.channel.id,
+            message.author.id,
+            message.id,
+            message.channel,
+            None if folded else quoted,  # a folded one is QUOTED_MESSAGE
+        )
         previews = await self._previews(message, quoted)
         entry = mention_entry(message.reference is not None, quoted is not None, folded)
 
@@ -5730,6 +5828,7 @@ class DiscordCodexClient(discord.Client):
                     channel_id=message.channel.id,
                     conversation_channel=message.channel,
                     message_id=message.id,
+                    recent=recent,
                     replied_to=replied_to,
                     entry=entry,
                     **self._routed_kw(routed),

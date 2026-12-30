@@ -182,7 +182,9 @@ def spoken(message: discord.Message) -> tuple[Any, str]:
     header = re.match(r"<@([0-9]+)>\n", content)
     if header is None or message.guild is None or message.author != message.guild.me:
         return message.author, content
-    buttons = [item for row in message.components for item in getattr(row, "children", ())]
+    buttons = [
+        item for row in getattr(message, "components", ()) for item in getattr(row, "children", ())
+    ]
     if f"inmu:delete-link:{header[1]}" in [getattr(item, "custom_id", None) for item in buttons]:
         for user in message.mentions:
             if user.id == int(header[1]):

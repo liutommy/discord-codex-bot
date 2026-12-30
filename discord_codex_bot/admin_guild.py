@@ -252,6 +252,10 @@ async def ask(client: Any, args: dict) -> dict:
     plain = client.memory.get_persona_off(guild_id, user_id)
     model = client._model(guild_id, user_id)
     resume = "" if new else client.threads.current(key, plain=plain, model=model)
+    recent = ""
+    if not new:
+        now = discord.utils.time_snowflake(discord.utils.utcnow())
+        recent = await client._recent(guild_id, channel_id, user_id, now)
     routed = await client._route(
         key, None, guild_id, user_id, prompt, [], plain, fresh=new, effort=effort
     )
@@ -271,6 +275,7 @@ async def ask(client: Any, args: dict) -> dict:
             on_video_slow=on_video_slow,
             on_delta=on_delta,
             channel_id=channel_id,
+            recent=recent,
             fresh=new,
             entry=client._slash_entry(client.codex_command, "prompt"),  # the steps of /codex
             **client._routed_kw(routed),

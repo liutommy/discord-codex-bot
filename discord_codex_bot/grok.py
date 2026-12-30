@@ -233,6 +233,7 @@ async def run_grok(
     speaker: int | None = None,
     history: str = "",
     entry: str = "",
+    recent: str = "",
 ) -> CodexResult:
     """One turn on Grok with the same contract as run_codex."""
     encoded = await asyncio.to_thread(_encode_images, images) if images else []
@@ -253,6 +254,7 @@ async def run_grok(
             history=parts["history"],
             image_gen=imagegen.prompt_note(config),
             entry=entry,
+            recent=recent,
         )
 
     earlier = load_transcript(config, resume) if resume else []

@@ -375,13 +375,19 @@ async def test_ask_answers_as_the_member_and_continues_their_conversation(
     fresh = []
 
     async def spy(*args, **kw):
-        fresh.append(kw.get("fresh", False))
+        fresh.append((kw.get("fresh", False), kw["recent"]))
         return await answered(*args, **kw)
 
+    async def recent(*args):
+        return "頻道訊息"
+
     client._answer = spy
+    client._recent = recent
     ok(await run("ask", **where, prompt="重來", new=True))
     assert codex.calls[2][1]["resume"] == ""
-    assert fresh == [True]  # <earlier/> does not read the conversation --new left
+    ok(await run("ask", **where, prompt="然後呢"))
+    # --new leaves the conversation behind: neither <earlier/> nor the channel's messages.
+    assert fresh == [(True, ""), (False, "頻道訊息")]
     assert client.active == {} and client.fake_channel.reads == []
 
 

@@ -98,13 +98,13 @@ class _Stop(Exception):
 
 
 @pytest.mark.parametrize("backend", ["codex", "agy", "grok", "router"])
-async def test_every_backend_hands_entry_to_the_prompt(
+async def test_every_backend_hands_entry_and_recent_to_the_prompt(
     backend: str, config: Config, tmp_path, monkeypatch
 ) -> None:
-    seen: list[str] = []
+    seen: list[tuple[str, str]] = []
 
-    def spy(*args, entry="", **kw):
-        seen.append(entry)
+    def spy(*args, entry="", recent="", **kw):
+        seen.append((entry, recent))
         raise _Stop
 
     config = replace(config, codex_home=tmp_path / "codex", grok_dir=tmp_path / "grok")
@@ -116,14 +116,14 @@ async def test_every_backend_hands_entry_to_the_prompt(
 
     monkeypatch.setattr(agy_module, "ensure_project", project)
     run = {
-        "codex": lambda: codex_module.run_codex("q", config, entry="E"),
-        "agy": lambda: agy_module.run_agy("q", config, "m", entry="E"),
-        "grok": lambda: grok_module.run_grok("q", config, "grok-4.7", entry="E"),
-        "router": lambda: openrouter_module.run_openrouter("q", config, "m", entry="E"),
+        "codex": lambda: codex_module.run_codex("q", config, entry="E", recent="R"),
+        "agy": lambda: agy_module.run_agy("q", config, "m", entry="E", recent="R"),
+        "grok": lambda: grok_module.run_grok("q", config, "grok-4.7", entry="E", recent="R"),
+        "router": lambda: openrouter_module.run_openrouter("q", config, "m", entry="E", recent="R"),
     }[backend]
     with pytest.raises(_Stop):
         await run()
-    assert seen == ["E"]
+    assert seen == [("E", "R")]
 
 
 # --------------------------------------------------------------------------- slash commands
@@ -145,6 +145,7 @@ def _interaction():
     return types.SimpleNamespace(
         guild_id=GUILD,
         channel_id=ALLOWED,
+        id=4343,
         channel=types.SimpleNamespace(id=ALLOWED, name="一般"),
         user=types.SimpleNamespace(id=USER),
         response=types.SimpleNamespace(defer=defer, send_message=send),
