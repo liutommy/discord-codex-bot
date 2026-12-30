@@ -47,18 +47,21 @@ retag() {  # retag <from tag> <to tag>: every built image
     imgs=$(built_images) || return 1
     for i in $imgs; do docker tag "${i%:*}:$1" "${i%:*}:$2" || return 1; done
 }
-remove_leftovers() {  # containers and networks of the project that the checked-out compose file does not have
-    local cfg name id c
-    cfg=$(compose --profile '*' config --format json 2>/dev/null) || return 1
+remove_leftovers() {  # containers and networks of the project that the checked-out compose file does not start
+    local cfg all name id c
+    # A service of a profile is not started by dcb-up, so its container is a leftover (data-refresh
+    # runs under the same lock, never during a deploy). Its networks still belong to the project.
+    cfg=$(compose config --format json 2>/dev/null) || return 1
+    all=$(compose --profile '*' config --format json 2>/dev/null) || return 1
     while read -r name id; do
         [ -n "$id" ] || continue
         echo "$cfg" | jq -e --arg n "$name" '.services | has($n)' >/dev/null && continue
-        log "removing the container of service $name, which is not in the compose file"
+        log "removing the container of service $name, which the compose file does not start"
         docker rm -f "$id" >/dev/null || return 1
     done <<< "$(ids)"
     while read -r name id; do
         [ -n "$id" ] || continue
-        echo "$cfg" | jq -e --arg n "$name" '(.networks // {}) | has($n)' >/dev/null && continue
+        echo "$all" | jq -e --arg n "$name" '(.networks // {}) | has($n)' >/dev/null && continue
         log "removing network $name, which is not in the compose file"
         # A container on it was made from another compose file: dcb-up makes it again.
         for c in $(docker ps -aq --filter "network=$id"); do docker rm -f "$c" >/dev/null || return 1; done
@@ -67,9 +70,10 @@ remove_leftovers() {  # containers and networks of the project that the checked-
         --format '{{.Label "com.docker.compose.network"}} {{.ID}}')"
 }
 start_and_check() {  # start the stack from the checkout; sets $why when the bot is not healthy and connected
+    # Returns 2 when leftovers of another version are still there and nothing was started.
     local cid state rc n=0
     if [ ! -e "$DCB_REPO/.hold" ]; then
-        remove_leftovers || { why="cannot remove containers or networks the compose file does not have"; return 1; }
+        remove_leftovers || { why="cannot remove containers or networks the compose file does not start"; return 2; }
     fi
     DCB_LOCK_HELD=1 "$sbin/dcb-up" --manual 9>&9; rc=$?
     [ $rc -eq 0 ] || { why="dcb-up rc=$rc (see dcb-up.log)"; return 1; }
@@ -101,7 +105,7 @@ record_failure() {  # record_failure <what happened>; the same line twice in a r
 }
 refuse() { rm -f "$deploying"; log "FAILED: $*"; record_failure "nothing deployed: $*"; exit 1; }   # needs a person
 fail() {  # fail <reason>: back to the last good commit and images
-    local reason=$1 good outcome
+    local reason=$1 good outcome rc
     good=$(cat "$deployed")
     log "FAILED ${want:0:12}: $reason; rolling back to ${good:0:12}"
     if ! as_owner git reset -q --hard "$good" || ! retag "$(good_tag "$good")" local; then
@@ -109,14 +113,13 @@ fail() {  # fail <reason>: back to the last good commit and images
         outcome="ROLLBACK to ${good:0:12} FAILED"
         log "$outcome"; record_failure "$outcome; reason: $reason"; exit 1
     fi
-    if start_and_check; then
-        outcome="rolled back to ${good:0:12}"
-    else
-        outcome="rolled back to ${good:0:12}, but it is not up: $why"
-    fi
+    start_and_check; rc=$?
+    outcome="rolled back to ${good:0:12}"
+    [ $rc -eq 0 ] || outcome="$outcome, but it is not up: $why"
     log "$outcome"
     record_failure "$outcome; reason: $reason"
-    rm -f "$deploying"
+    # dcb-up does not remove leftovers: with some left, $deploying stays and dcb-up calls --recover again.
+    [ $rc -eq 2 ] || rm -f "$deploying"
     exit 1
 }
 
@@ -131,13 +134,10 @@ if [ "${DCB_LOCK_HELD:-0}" = 1 ] && flock -n 9 2>/dev/null; then :; else
 fi
 cd "$DCB_REPO" || later "repo $DCB_REPO missing"
 
-cut_off=$(cat "$deploying" 2>/dev/null)
-if [ -e "$deploying" ] && [ "$cut_off" = "$(cat "$deployed" 2>/dev/null)" ]; then
-    rm -f "$deploying"; cut_off=""   # it was already recorded as good
-fi
 if [ "$want" = --recover ]; then
     [ -e "$deploying" ] || { log "no unfinished deploy"; exit 0; }
-    want=${cut_off:-unknown}
+    # Also when it names the last good commit: that one may have been cut off while it was built again.
+    want=$(cat "$deploying"); want=${want:-unknown}
     fail "the deploy was cut off before it finished (reboot or kill)"
 fi
 

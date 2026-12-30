@@ -74,7 +74,7 @@ it: a runner of a public repository could be made to run a stranger's pull reque
 `dcb-deploy` keeps the last good version: its commit in `$DCB_STATEDIR/deployed`, its images under
 the tag `:dcb-good-<commit>`. When the build, `dcb-up` or the health check fails, it resets the
 checkout to that commit, retags the images, removes containers and networks that only the failed
-version had, and starts the stack through `dcb-up` again. Volumes and state files are not rolled
+version started, and starts the stack through `dcb-up` again. Volumes and state files are not rolled
 back, so a commit that changes a stored format has to stay readable by the previous version. A
 network outage that starts during a deploy counts as a failure too.
 
@@ -87,7 +87,8 @@ automatically again; push a fix, or run `dcb-deploy <commit>` once the cause is 
 goes into `$DCB_STATEDIR/deploy-failures` (the last 20), which a later good deploy leaves alone. The
 Mac's `dcb-wake.sh` mails the last five lines through `DCB_WAKE_NOTIFY` whenever there is a new one
 (at most `DCB_WAKE_MAX_PER_DAY` such mails a day) and does not wake Claude for it. After `ROLLBACK
-... FAILED` the stack is not started; `dcb-up` tries the rollback again on every run.
+... FAILED`, or when those containers and networks cannot be removed, the stack is not started and
+`dcb-up` tries the rollback again on every run.
 
 ### Wake requests
 

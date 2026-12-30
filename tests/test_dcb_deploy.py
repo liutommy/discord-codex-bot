@@ -35,7 +35,11 @@ STUBS = {
     "docker": (
         'echo "docker $*" >> "$W/calls"\n'
         'case "$*" in\n'
-        '  *" config --format json") cat "$W/repo/compose.json" ;;\n'
+        '  *"--profile * config --format json") cat "$W/repo/compose.json" ;;\n'
+        '  *" config --format json")\n'
+        '    jq "[.services[] | select(.profiles) | .networks[]?] as \\$only\n'
+        "      | del(.services[] | select(.profiles)) | .networks |= with_entries(\n"
+        '        select([.key] | inside(\\$only) | not))" "$W/repo/compose.json" ;;\n'
         '  *" build")\n'
         '    [ -n "$BUILD_FAIL" ] && { echo "pip: no such package"; exit 1; }\n'
         '    git -C "$W/repo" rev-parse HEAD > "$W/images/bot:local"\n'
@@ -49,7 +53,7 @@ STUBS = {
         '  "ps -a "*) for c in $(ls "$W/containers"); do\n'
         '    if [ $c = bot ]; then echo "bot $(cat "$W/running")"\n'
         '    else echo "$c c-$c"; fi; done ;;\n'
-        '  "rm -f "*) rm "$W/containers/${3#c-}" ;;\n'
+        '  "rm -f "*) [ "$3" = "$RM_FAIL" ] && exit 1; rm "$W/containers/${3#c-}" ;;\n'
         '  "network ls "*) for n in $(ls "$W/networks"); do echo "$n net-$n"; done ;;\n'
         '  "network rm "*) [ "$3" = net-new ] && [ -e "$W/containers/bot" ] && exit 1\n'
         '    rm "$W/networks/${3#net-}" ;;\n'
@@ -68,7 +72,9 @@ DCB_UP = (
     'echo "dcb-up $*" >> "$W/calls"; [ -n "$UP_FAIL" ] && exit 1\n'
     '[ -e "$W/repo/.hold" ] && exit 0\n'
     'cp "$W/images/bot:local" "$W/running"\n'
-    'for k in services networks; do for n in $(jq -r ".$k | keys[]" "$W/repo/compose.json"); do\n'
+    "for k in services networks; do\n"
+    '  for n in $(jq -r ".$k | map_values(select(.profiles == null)) | keys[]"'
+    ' "$W/repo/compose.json"); do\n'
     '  [ $k = services ] && touch "$W/containers/$n" || touch "$W/networks/$n"; done; done\n'
 )
 
@@ -290,6 +296,37 @@ def test_a_rollback_removes_what_only_the_failed_version_had(machine) -> None:
     assert {p.name for p in (machine.tmp / "networks").iterdir()} == {"default"}
 
 
+def test_a_rollback_stops_a_service_that_only_the_failed_version_started(machine) -> None:
+    def compose(**refresh) -> dict:
+        one_shot = {"image": "bot:local", "networks": ["refresh_net"], **refresh}
+        return {
+            "services": {**COMPOSE["services"], "data-refresh": one_shot},
+            "networks": {**COMPOSE["networks"], "refresh_net": {}},
+        }
+
+    good = machine.commit("good", compose(profiles=["refresh"]))
+    assert machine.deploy(good) == 0
+    bad = machine.commit("bad", compose())
+    machine.break_commit(bad)
+    assert machine.deploy(bad) == 1
+    machine.assert_live(good)
+    assert {p.name for p in (machine.tmp / "containers").iterdir()} == set(COMPOSE["services"])
+    # compose config leaves out a network that only a service of a profile uses; it is no leftover.
+    assert "docker network rm net-refresh_net" not in machine.calls
+
+
+def test_a_rollback_that_cannot_remove_leftovers_is_tried_again(machine) -> None:
+    services = {**COMPOSE["services"], "worker": {"image": "worker:1"}}
+    bad = machine.commit("bad", COMPOSE | {"services": services})
+    machine.break_commit(bad)
+    assert machine.deploy(bad, RM_FAIL="c-worker") == 1
+    assert "but it is not up: cannot remove" in machine.failures[0]
+    assert machine.read("state/deploying") == bad
+    assert machine.deploy("--recover") == 1
+    machine.assert_live(machine.old)
+    assert not (machine.tmp / "containers" / "worker").exists()
+
+
 def test_a_later_good_commit_keeps_the_failure_for_the_mail(machine) -> None:
     bad = machine.commit("bad")
     machine.break_commit(bad)
@@ -323,13 +360,14 @@ def test_recover_rolls_a_cut_off_deploy_back(machine) -> None:
     machine.assert_live(good)
 
 
-def test_recover_keeps_a_version_that_was_already_recorded(machine) -> None:
+def test_recover_restores_the_images_of_a_good_commit_cut_off_while_built_again(machine) -> None:
     good = machine.commit("good")
     assert machine.deploy(good) == 0
-    (machine.state / "deploying").write_text(good + "\n")  # killed right before its removal
-    assert machine.deploy("--recover") == 0
+    assert machine.deploy(good, BUILD_KILLED="1") == -signal.SIGKILL
+    (machine.tmp / "images" / "bot:local").write_text("half built\n")
+    assert machine.deploy("--recover") == 1
     machine.assert_live(good)
-    assert machine.failures == []
+    assert machine.failures[0].startswith(f"{good} rolled back to {good[:12]}; ")
 
 
 def test_a_deploy_by_hand_after_a_cut_off_one_starts_from_the_good_version(machine) -> None:
