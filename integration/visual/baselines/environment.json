@@ -1,0 +1,20 @@
+{
+  "chromium": "151.0.7922.34",
+  "fonts": {
+    "NotoColorEmoji.ttf": "93cdc4ee9aa40e2afceecc63da0ca05ec7aab4bec991ece51a6b52389f48a477",
+    "NotoSansCJK-Bold.ttc": "faa5f3656a78b2e2d450d27fe8382c778bc2b6bb5ea29c986664a6a435056ceb",
+    "NotoSansCJK-Regular.ttc": "b76b0433203017ca80401b2ee0dd69350349871c4b19d504c34dbdd80541690a"
+  },
+  "packages": {
+    "@lit-labs/ssr-dom-shim": "1.6.0",
+    "@lit/context": "1.1.6",
+    "@lit/reactive-element": "2.1.2",
+    "@skyra/discord-components-core": "5.0.0",
+    "@types/trusted-types": "2.0.7",
+    "lit": "3.3.3",
+    "lit-element": "4.2.2",
+    "lit-html": "3.3.3"
+  },
+  "playwright": "1.62.0",
+  "width": 760
+}
