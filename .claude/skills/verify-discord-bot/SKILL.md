@@ -110,9 +110,14 @@ closes its Bot client. Kill only processes you started yourself, never by name.
 
 - `scripts/verify {setup,doctor,visual,live,clean}`: the commands above.
 - `python -m integration.visual {doctor,check,update} [--out DIR]`: the engine. Run `update`
-  only under the rules above. To make reference baselines, run the Visual check workflow by hand
-  with "update baselines" ticked, download the `visual-baselines` artifact, review the images,
-  and commit them.
+  only under the rules above.
+- Reference baselines come from the runner, not from your machine. On a PR whose change is
+  meant to alter the Bot's messages, add the `visual-update` label. The workflow renders on
+  `ubuntu-24.04`, commits `integration/visual/baselines/` to the PR branch, and takes the label
+  off. Look at every changed PNG in the PR diff, then re-add `visual-check` (a commit pushed by
+  the workflow starts no run) and expect a zero diff. On a branch without a PR, run the Visual
+  check workflow by hand with "update baselines" ticked and commit the `visual-baselines`
+  artifact after review.
 
 ## Feature map
 

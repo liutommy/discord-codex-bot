@@ -47,8 +47,9 @@ headless Chromium and diffs them pixel for pixel against `integration/visual/bas
 that the Bot's output did not change, not how Discord's own client draws it. It runs only when
 asked: add the `visual-check` label to a pull request, or run the Visual check workflow by hand.
 Locally, `.claude/skills/verify-discord-bot/scripts/verify setup`, then `verify visual`. The
-baselines are the spec: regenerate them only for an intended change in the Bot's output (see
-`.claude/skills/verify-discord-bot/SKILL.md`).
+baselines are the spec: regenerate them only for an intended change in the Bot's output, with
+the `visual-update` label, which commits new baselines rendered on the CI runner to the pull
+request for review (see `.claude/skills/verify-discord-bot/SKILL.md`).
 
 ## 1. Create the Discord application
 
