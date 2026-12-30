@@ -10,6 +10,8 @@
 .pytest_cache
 .ruff_cache
 tests
+# Installed by npm ci for the visual check; never part of the image.
+integration/visual/node_modules
 
 # Host-local files never COPY'd into an image. Sent as build context they are still read (a
 # non-root build fails on state/, mode 700) and kept in the builder cache: sign-ins and DBs.

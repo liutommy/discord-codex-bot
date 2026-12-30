@@ -1,0 +1,133 @@
+name: Visual check
+
+# Draws the Bot's messages (integration/visual) and diffs them pixel for pixel against the
+# committed baselines. On demand only, and not a required check:
+# - Add the `visual-check` label to a pull request to run it; while the label stays, every new
+#   push runs it again, so the result matches the code that would be merged. Remove the label
+#   to stop.
+# - Actions > Visual check > Run workflow runs it on any branch (once this file is on main).
+#   With "update baselines" ticked it renders new baselines and uploads them as the
+#   `visual-baselines` artifact for review; it never commits them.
+# The `live` job also posts the same messages in the Discord test server and diffs what reads
+# back; it skips without the DISCORD_TEST_* secrets.
+on:
+  pull_request:
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      update_baselines:
+        description: "Render new baselines as an artifact instead of checking"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.action == 'labeled' && github.event.label.name == 'visual-check') ||
+      (github.event.action == 'synchronize' &&
+        contains(github.event.pull_request.labels.*.name, 'visual-check'))
+    # The baselines are only valid for the environment recorded in baselines/environment.json:
+    # pin the runner image, and the fonts and browser come from it and uv.lock.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - run: uv sync --frozen
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - run: uv run playwright install --with-deps chromium
+      - run: sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-noto-color-emoji
+      # The vetted, lockfile-pinned components; no install scripts run.
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: integration/visual
+      - name: Doctor
+        run: uv run python -m integration.visual doctor
+        continue-on-error: true  # a differing environment fails the check step below
+      - name: Check against baselines
+        if: ${{ !inputs.update_baselines }}
+        run: uv run python -m integration.visual check --out visual-out
+      - name: Render new baselines
+        if: ${{ inputs.update_baselines }}
+        run: uv run python -m integration.visual update
+      - if: ${{ always() && !inputs.update_baselines }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-out
+          path: visual-out
+          if-no-files-found: ignore
+      - if: ${{ inputs.update_baselines }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-baselines
+          path: integration/visual/baselines
+
+  live:
+    if: >-
+      (github.event_name == 'workflow_dispatch' && !inputs.update_baselines) ||
+      (github.event.action == 'labeled' && github.event.label.name == 'visual-check') ||
+      (github.event.action == 'synchronize' &&
+        contains(github.event.pull_request.labels.*.name, 'visual-check'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # Shares the test server with the integration workflow: queue, do not overlap.
+    concurrency:
+      group: discord-integration
+      cancel-in-progress: false
+    env:
+      DISCORD_TEST_BOT_TOKEN: ${{ secrets.DISCORD_TEST_BOT_TOKEN }}
+      DISCORD_TEST_GUILD_ID: ${{ secrets.DISCORD_TEST_GUILD_ID }}
+      DISCORD_TEST_CHANNEL_ID: ${{ secrets.DISCORD_TEST_CHANNEL_ID }}
+    steps:
+      - id: secrets
+        run: |
+          if [ -n "$DISCORD_TEST_BOT_TOKEN$DISCORD_TEST_GUILD_ID$DISCORD_TEST_CHANNEL_ID" ]; then
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::Visual round trip skipped: the DISCORD_TEST_* secrets are not set"
+          fi
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+      - if: steps.secrets.outputs.ready == 'true'
+        run: uv sync --frozen
+      - if: steps.secrets.outputs.ready == 'true'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('uv.lock') }}
+      - if: steps.secrets.outputs.ready == 'true'
+        run: uv run playwright install --with-deps chromium
+      - if: steps.secrets.outputs.ready == 'true'
+        run: sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-noto-color-emoji
+      - if: steps.secrets.outputs.ready == 'true'
+        run: npm ci --ignore-scripts --no-audit --no-fund
+        working-directory: integration/visual
+      - if: steps.secrets.outputs.ready == 'true'
+        run: uv run pytest integration/test_visual_live.py -p no:cacheprovider --tb=short -s
+        env:
+          REQUIRE_DISCORD_LIVE: "1"
+          RUN_VISUAL_LIVE: "1"
+          VISUAL_OUT: visual-live-out
+      - if: always() && steps.secrets.outputs.ready == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: visual-live-out
+          path: visual-live-out
+          if-no-files-found: ignore
