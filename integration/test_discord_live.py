@@ -383,6 +383,43 @@ async def test_reminder_delivery(live: Live) -> None:
     assert not sent[0].mention_everyone
 
 
+# IDs no Discord account has (accounts start in 2015, far above these): a reminder can name
+# them without pinging anyone in the test server.
+NOBODY_SETTER = 1
+NOBODY_TARGET = 2
+
+
+async def test_reminder_for_someone_other_than_its_setter(live: Live) -> None:
+    """A reminder set for someone else (target_id) or a group (target_ids) pings its targets,
+    and names the setter in the text without pinging them. Only the test bot itself is a real
+    account here, so no member of the test server is pinged; the setter and the second group
+    member are IDs no account has, which Discord shows but cannot notify. The allowed_mentions
+    sent for real members is covered offline by test_fire_reminder_mentions_only_the_member in
+    tests/test_bot.py."""
+    for item in (
+        {"target_id": live.me},
+        {"target_ids": [live.me, NOBODY_TARGET]},
+    ):
+        anchor = await live.post(f"{live.marker}：代設提醒測試")
+        item |= {
+            "id": 0,
+            "guild_id": live.settings.guild_id,
+            "channel_id": live.channel.id,
+            "user_id": NOBODY_SETTER,
+            "text": f"{live.marker} 幫別人設的提醒，<@{NOBODY_TARGET}> 在文字裡只顯示不提及",
+        }
+        async with asyncio.timeout(STEP_SECONDS):
+            await live.client._fire_reminder(item)
+        sent = await live.after(anchor)
+        assert len(sent) == 1
+        targets = " ".join(f"<@{t}>" for t in item.get("target_ids") or [item["target_id"]])
+        assert sent[0].content == f"⏰ {targets} 提醒：{item['text']}（<@{NOBODY_SETTER}> 設的）"
+        # Only the targets are pinged; the setter and a mention typed in the text are not.
+        # Discord lists only accounts it resolves, so the target with no account is absent.
+        assert [u.id for u in sent[0].mentions] == [live.me]
+        assert not sent[0].mention_everyone and not sent[0].role_mentions
+
+
 async def test_wish_notice_delivery(live: Live) -> None:
     question = await live.post(f"{live.marker}：許願通知測試")
     now = discord.utils.utcnow().isoformat()
