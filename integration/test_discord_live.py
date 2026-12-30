@@ -151,6 +151,14 @@ class Live:
                 return None
 
 
+def _summary(line: str) -> None:
+    """A line in the workflow run's summary page, when there is one."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY")
+    if path:
+        with open(path, "a", encoding="utf-8") as summary:
+            summary.write(line + "\n")
+
+
 @pytest_asyncio.fixture(scope="module", loop_scope="module")
 async def live(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Live]:
     settings = settings_from_env(os.environ)
@@ -197,6 +205,7 @@ async def live(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Live]:
         finally:
             # Every message the test bot posted in the channel during the run, whichever
             # feature posted it.
+            deleted, left = 0, 0
             if channel is not None:
                 with contextlib.suppress(discord.HTTPException, TimeoutError):
                     async with asyncio.timeout(STEP_SECONDS * 4):
@@ -204,11 +213,17 @@ async def live(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Live]:
                             after=discord.Object(id=started), limit=200
                         ):
                             if client.user is not None and message.author.id == client.user.id:
-                                with contextlib.suppress(discord.HTTPException):
+                                try:
                                     await message.delete()
+                                    deleted += 1
+                                except discord.HTTPException:
+                                    left += 1
             await client.close()
             with contextlib.suppress(asyncio.CancelledError, TimeoutError):
                 await asyncio.wait_for(runner, STEP_SECONDS)
+            _summary(f"Cleanup: deleted {deleted} test message(s), {left} left in the channel.")
+            if left:
+                pytest.fail(f"{left} test message(s) could not be deleted from the test channel")
 
 
 async def test_preflight_permissions_and_intents(live: Live) -> None:
@@ -219,6 +234,10 @@ async def test_preflight_permissions_and_intents(live: Live) -> None:
     guild = live.channel.guild
     missing, optional = permission_gaps(live.channel.permissions_for(guild.me))
     assert not missing, f"the test bot lacks, in the test channel: {describe(missing)}"
+    _summary(
+        "Preflight: all required permissions granted; optional missing: "
+        + (", ".join(need.label for need in optional) or "none")
+    )
     if optional:
         warnings.warn(
             f"optional permission(s) not granted, so their paths run in the lesser form: "
@@ -299,10 +318,13 @@ async def test_mention_answer_round_trip(live: Live, tmp_path: Path) -> None:
     ]
     template = AnswerButton.__discord_ui_compiled_template__
     assert any(template.fullmatch(custom_id) for custom_id in custom_ids), custom_ids
-    for message in sent:
+    for n, message in enumerate(sent):
         assert len(message.content) <= DISCORD_MESSAGE_LIMIT
-        assert not message.mention_everyone
-        assert not message.role_mentions and not message.mentions
+        assert not message.mention_everyone and not message.role_mentions
+        # The client's default may ping the member who asked, by replying; the answer text
+        # pings no one. The follow-ups are no replies.
+        allowed = [[], [question.author.id]] if n == 0 else [[]]
+        assert [user.id for user in message.mentions] in allowed
     assert not generated.exists(), "the answer's generated images were not cleaned up"
 
 
