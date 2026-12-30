@@ -214,6 +214,11 @@ async def live(tmp_path_factory: pytest.TempPathFactory) -> AsyncIterator[Live]:
             guild_id = getattr(getattr(channel, "guild", None), "id", None)
             if guild_id != settings.guild_id:
                 pytest.fail("the test channel is not in the test guild")
+            # Also before any post: without Read Message History the cleanup could not see,
+            # and so could not delete, what the tests posted.
+            missing, _ = permission_gaps(channel.permissions_for(channel.guild.me))
+            if missing:
+                pytest.fail(f"the test bot lacks, in the test channel: {describe(missing)}")
             yield Live(client, settings, channel, run_marker(os.environ), alerts)
         finally:
             # Every message the test bot posted in the channel during the run, whichever
