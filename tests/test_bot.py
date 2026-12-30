@@ -6,12 +6,13 @@ import logging.handlers
 import time
 import types
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from pathlib import Path
 
 import discord
 import pytest
 
-from discord_codex_bot import embedfix
+from discord_codex_bot import embedfix, reminders
 from discord_codex_bot.backends import BackendUnavailable, Resolved
 from discord_codex_bot.bot import (
     DiscordCodexClient,
@@ -23,6 +24,20 @@ from discord_codex_bot.bot import (
 )
 from discord_codex_bot.config import Config
 from discord_codex_bot.linkclean import snowflake_before
+
+
+@pytest.fixture
+def reminder_clock(monkeypatch):
+    """Pin the reminder store's clock to 2026-11-30 12:00 Taipei, so the "2026-12-01" times in
+    these tests stay in the future whenever the suite runs."""
+    pinned = datetime(2026, 11, 30, 4, 0, tzinfo=UTC)
+
+    class Pinned(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return pinned.astimezone(tz) if tz else pinned.replace(tzinfo=None)
+
+    monkeypatch.setattr(reminders, "datetime", Pinned)
 
 
 @dataclass
@@ -2620,6 +2635,7 @@ async def test_warm_emojis_fills_the_cache_used_by_the_remember_button(client, m
     assert remember.item.emoji.id == 5
 
 
+@pytest.mark.usefixtures("reminder_clock")
 async def test_answer_creates_and_cancels_reminders_from_model_tags(
     client, backends, monkeypatch
 ) -> None:
@@ -2654,6 +2670,7 @@ async def test_answer_creates_and_cancels_reminders_from_model_tags(
     assert "看不懂，提醒沒有設" in result.text
 
 
+@pytest.mark.usefixtures("reminder_clock")
 async def test_unread_tag_goes_back_to_the_model_once_with_the_reason(
     client, backends, monkeypatch
 ) -> None:
@@ -2702,6 +2719,7 @@ async def test_unread_tag_goes_back_to_the_model_once_with_the_reason(
     assert len(client.reminders.for_user(USER)) == 1
 
 
+@pytest.mark.usefixtures("reminder_clock")
 async def test_tag_retry_never_repeats_what_was_already_done(client, backends, monkeypatch) -> None:
     good = '<remind when="2026-12-01 09:00" text="A"/>'
     broken = '<remind when=明天9點 text="B" who="<@111> <@222>"/>'
@@ -2747,6 +2765,7 @@ async def test_tag_retry_never_repeats_what_was_already_done(client, backends, m
     assert [i["text"] for i in client.reminders.for_user(USER)] == ["A"]
 
 
+@pytest.mark.usefixtures("reminder_clock")
 async def test_tag_retry_skips_echoed_and_nested_tags(client, backends, monkeypatch) -> None:
     done = '<memory scope="user" name="茶">喜歡綠茶</memory>'
     inner = '<remind when="2026-12-01 09:00" text="偷設"/>'
@@ -2797,6 +2816,7 @@ async def test_a_fresh_retry_thread_does_not_replace_the_conversation(
     assert [e.name for e in client.memory.entries("user", GUILD, USER)].count("茶") == 1
 
 
+@pytest.mark.usefixtures("reminder_clock")
 async def test_a_tag_quoted_in_a_confirmation_is_not_sent_back(client) -> None:
     # the reminder's words carry a tag; the confirmation repeats them, and it is not the model's
     answer = '好<remind when="2026-12-01 09:00" text="讀 <cancel_reminder id=1/> 的說明"/>'
@@ -2860,6 +2880,7 @@ async def test_read_requests_past_a_limit_or_written_as_a_body_are_answered(
     assert "<web>天氣</web>: not in the documented form" in codex.calls[2][0]
 
 
+@pytest.mark.usefixtures("reminder_clock")
 async def test_a_refused_action_goes_back_to_the_model_with_the_reason(
     client, backends, monkeypatch
 ) -> None:
@@ -2923,6 +2944,7 @@ async def test_a_dropped_tracking_tag_is_said_and_sent_back(client, tmp_path) ->
     assert len(refused) == 1 and "（找不到你的追蹤 #99）" in text  # an unknown id is only told
 
 
+@pytest.mark.usefixtures("reminder_clock")
 async def test_the_warning_counts_only_the_unreadable_tags(client, backends, monkeypatch) -> None:
     import itertools
 
