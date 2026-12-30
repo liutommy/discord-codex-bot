@@ -114,8 +114,10 @@ closes its Bot client. Kill only processes you started yourself, never by name.
 - Reference baselines come from the runner, not from your machine. On a PR whose change is
   meant to alter the Bot's messages, add the `visual-update` label. The workflow renders on
   `ubuntu-24.04`, commits `integration/visual/baselines/` to the PR branch, and takes the label
-  off. Look at every changed PNG in the PR diff, then re-add `visual-check` (a commit pushed by
-  the workflow starts no run) and expect a zero diff. On a branch without a PR, run the Visual
+  off. Look at every changed PNG in the PR diff, then expect a zero diff from the next
+  `visual-check` run. GitHub holds the runs that the workflow's own commit starts until someone
+  presses "Approve and run" on the PR; the next push, or re-adding `visual-check`, runs the
+  check instead. On a branch without a PR, run the Visual
   check workflow by hand with "update baselines" ticked and commit the `visual-baselines`
   artifact after review.
 

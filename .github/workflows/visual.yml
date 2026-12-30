@@ -7,8 +7,9 @@ name: Visual check
 #   to stop.
 # - Add the `visual-update` label to a pull request only when its change is meant to alter the
 #   Bot's messages: the `update` job renders new baselines on the reference runner, commits them
-#   to the PR's branch for review in the diff, and takes the label off again. Then re-add
-#   `visual-check` (a commit pushed by the workflow starts no new run) to confirm a zero diff.
+#   to the PR's branch for review in the diff, and takes the label off again. GitHub holds the
+#   runs that the workflow's own commit starts until someone presses "Approve and run"; the next
+#   push, or re-adding `visual-check`, runs the check instead, which should show a zero diff.
 # - Actions > Visual check > Run workflow runs it on any branch (once this file is on main).
 #   With "update baselines" ticked it renders new baselines and uploads them as the
 #   `visual-baselines` artifact instead of committing them.
