@@ -16,6 +16,8 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
+import discord
+
 from .admin import write_private
 from .admin_server import AdminError, Handler, Rejected
 from .backends import AGY, CODEX, GROK, LOCAL, OPENROUTER, ORCAROUTER, split_stored
@@ -240,7 +242,10 @@ async def style_persona(client: Any, args: dict) -> dict:
 
 
 async def reset(client: Any, args: dict) -> dict:
-    forgot = client.threads.forget(ThreadStore.key(args["guild"], args["channel"], args["user"]))
+    forgot = client.threads.forget(
+        ThreadStore.key(args["guild"], args["channel"], args["user"]),
+        discord.utils.time_snowflake(discord.utils.utcnow()),
+    )
     text = "已清除這位成員在此頻道的對話脈絡。" if forgot else "這位成員在此頻道沒有進行中的對話。"
     return {"text": text, "reset": forgot}
 

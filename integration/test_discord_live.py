@@ -23,6 +23,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import json
 import os
 import time
 import warnings
@@ -35,6 +36,7 @@ import pytest
 import pytest_asyncio
 
 from discord_codex_bot import bot as bot_module
+from discord_codex_bot import channel_history
 from discord_codex_bot.bot import DiscordCodexClient
 from discord_codex_bot.codex import CodexResult
 from discord_codex_bot.config import load_config
@@ -471,12 +473,30 @@ async def test_wish_notice_delivery(live: Live) -> None:
 
 
 async def test_history_reads(live: Live) -> None:
-    """The reads behind /summary, earlier turns and emoji backfill: the channel's recent
-    messages, the archived thread list, and the guild's emoji list from on_ready."""
+    """The reads behind /summary, a question's context, <history/>, earlier turns and emoji
+    backfill: the channel's recent messages, one found by id, by words and by date, the archived
+    thread list, and the guild's emoji list from on_ready."""
     posted = await live.post(f"{live.marker}：歷史紀錄測試")
     async with asyncio.timeout(STEP_SECONDS):
         messages, cut = await recent_messages(live.channel, 5, None)
     assert not cut and messages[-1].id == posted.id
+    bot_id = live.me
+    async with asyncio.timeout(STEP_SECONDS):
+        recent = await channel_history.recent(live.channel, posted.id + 1, bot_id)
+    last = json.loads(recent.splitlines()[-1])
+    assert last["id"] == str(posted.id) and last["text"] == posted.content and last["you"] is True
+    assert len(recent.splitlines()) <= channel_history.RECENT_COUNT
+    today = posted.created_at.astimezone(channel_history.TAIPEI).strftime("%Y-%m-%d")
+    for read in (
+        f'around="{posted.id}" limit="1"',
+        f'query="{live.marker}" limit="5"',
+        f'after="{today}" before="{posted.id + 1}" query="{live.marker}" author="{bot_id}"',
+    ):
+        async with asyncio.timeout(STEP_SECONDS):
+            block, _ = await channel_history.read_history(
+                live.channel, read, bot_id, live.client.config
+            )
+        assert f'"id": "{posted.id}"' in block, read
     async with asyncio.timeout(STEP_SECONDS):
         async for _ in live.channel.archived_threads(limit=1):
             pass

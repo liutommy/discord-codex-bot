@@ -334,7 +334,10 @@ async def test_reset_forgets_only_that_members_thread_in_that_channel(bot, serve
     for number, key in enumerate((mine, elsewhere, theirs)):
         bot.threads.remember(key, f"t{number}", model="codex:gpt-5.6-luna")
     args = {"guild": GUILD, "channel": CHANNEL, "user": MEMBER}
+    before = discord.utils.time_snowflake(discord.utils.utcnow())
     assert (await _ok(server, "reset", **args))["reset"] is True
+    assert bot.threads.reset_at(mine) >= before  # the channel's messages so far are cleared too
+    assert bot.threads.reset_at(theirs) == 0
     assert bot.threads.live_entry(mine) is None
     assert bot.threads.live_entry(elsewhere) and bot.threads.live_entry(theirs)
     assert (await _ok(server, "reset", **args))["reset"] is False

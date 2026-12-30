@@ -80,8 +80,8 @@ same permissions as the production Bot, and every message it posts is deleted wh
    - **View Channels**
    - **Send Messages**: answers, reminders, tracking and wish notices.
    - **Send Messages in Threads**: answers inside threads.
-   - **Read Message History**: replying to the question, earlier turns, the summary command,
-     reactions and emoji backfill.
+   - **Read Message History**: replying to the question, recent and older channel messages,
+     earlier turns, the summary command, reactions and emoji backfill.
    - **Attach Files**: images in answers and from the image command.
    - **Embed Links**: previews of the fixed X and Facebook links.
 
@@ -525,6 +525,19 @@ persona-free workspaces, so the member's next message starts a new thread rather
 continuing under the old `AGENTS.md`. This is conversation memory, not
 Codex's background "memories" feature,
 which consolidates asynchronously and is not tied to Discord members.
+
+Every question also carries the channel's last 10 messages, whoever wrote them
+(`RECENT_MESSAGES`, `channel_history.py`), so the Bot can follow a conversation it was not part of.
+Each is cut at 800 characters. When the member replies to one of the Bot's own messages, that
+message comes along however old it is. `/codex new:True` and `/codex-wish` send none, and after
+`/codex-reset` only messages newer than the reset are sent. For anything older the model reads the
+channel itself with `<history before="…" after="…" around="…" author="…" query="詞|詞" limit="50"
+images="1"/>`: positions are message ids or Taipei times, a read returns at most 100 messages within
+`LINK_MAX_CHARS`, and at most 3 reads run per round. Discord gives bots no message search, so
+`author` and `query` are matched over at most 1000 messages per read; the result says how far it got
+and how to go on. Reads never leave the channel the member asked in, because the answer is posted
+where everyone in that channel sees it. These messages go to whichever model answers, like the
+question itself.
 
 Long-term memory is Bot-owned and two-tier, shaped like Claude Code auto memory, with a personal
 scope per member and a shared scope per server:

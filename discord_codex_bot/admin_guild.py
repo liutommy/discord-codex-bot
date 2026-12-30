@@ -271,6 +271,7 @@ async def ask(client: Any, args: dict) -> dict:
             on_video_slow=on_video_slow,
             on_delta=on_delta,
             channel_id=channel_id,
+            context_before=None if new else discord.utils.time_snowflake(discord.utils.utcnow()),
             fresh=new,
             entry=client._slash_entry(client.codex_command, "prompt"),  # the steps of /codex
             **client._routed_kw(routed),

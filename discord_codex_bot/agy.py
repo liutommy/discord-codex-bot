@@ -265,6 +265,7 @@ async def run_agy(
     speaker: int | None = None,
     history: str = "",
     entry: str = "",
+    recent: str = "",
 ) -> CodexResult:
     """One turn on Antigravity CLI with the same contract as run_codex. `on_delta(text)` is
     called with the accumulated answer as agy streams it.
@@ -290,6 +291,7 @@ async def run_agy(
             history=history,
             image_gen=imagegen.prompt_note(config),
             entry=entry,
+            recent=recent,
         )
     )
     args = ["--project", project, "--model", model, "--output-format", "stream-json"]
