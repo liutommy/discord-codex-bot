@@ -1312,6 +1312,11 @@ def test_parse_billing_reads_only_the_weekly_window() -> None:
         "live": True,
     }
     assert server.parse_billing(body, "HIT")["live"] is False
+    unused = {"config": {"currentPeriod": period, "billingPeriodEnd": reset}}
+    assert server.parse_billing(unused, "DYNAMIC")["weekly_percent"] == 0.0
+    null = {"config": {"currentPeriod": period, "creditUsagePercent": None}}
+    assert server.parse_billing(null, "DYNAMIC") is None
+    assert server.parse_billing({"config": {"billingPeriodEnd": reset}}, "DYNAMIC") is None
     other = {"config": {"currentPeriod": {"type": "USAGE_PERIOD_TYPE_MONTHLY"},
                         "creditUsagePercent": 3}}  # fmt: skip
     assert server.parse_billing(other, "DYNAMIC") is None  # not the window we gate on
