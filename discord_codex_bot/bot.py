@@ -237,6 +237,8 @@ INTERACTION_LIFETIME = timedelta(minutes=14)
 
 
 LINK_DELETE_FAILED = "刪除失敗，請稍後再試。"
+# A call to Discord that was refused, or that lost the connection (TimeoutError is an OSError).
+DISCORD_CALL_ERRORS = (discord.HTTPException, aiohttp.ClientError, OSError)
 LATE_NOTICE = "回答超過 14 分鐘，完成後會另外發在這個頻道。"
 
 
@@ -2590,7 +2592,7 @@ class DiscordCodexClient(discord.Client):
             return
         try:
             await interaction.response.defer()
-        except discord.HTTPException as exc:
+        except DISCORD_CALL_ERRORS as exc:
             # A late acknowledgement only costs the reply; the deletion uses the Bot's own token.
             LOGGER.info("Link delete not acknowledged (%s)", exc)
         message_id = interaction.message.id
@@ -2598,11 +2600,11 @@ class DiscordCodexClient(discord.Client):
             await interaction.message.delete()
         except discord.NotFound:
             LOGGER.info("Link delete: message=%s was already gone", message_id)
-        except discord.HTTPException:
+        except DISCORD_CALL_ERRORS:
             LOGGER.exception("Link delete failed message=%s", message_id)
             try:
                 await interaction.followup.send(LINK_DELETE_FAILED, ephemeral=True)
-            except discord.HTTPException as exc:
+            except DISCORD_CALL_ERRORS as exc:
                 LOGGER.info("Link delete failure not reported to the member (%s)", exc)
         else:
             LOGGER.info("Link delete message=%s user=%s", message_id, interaction.user.id)

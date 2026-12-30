@@ -368,6 +368,8 @@ async def test_linkclean_on_a_links_only_message(live: Live) -> None:
         assert [m.content for m in sent] == ["https://example.com/dcb-integration"]
         assert not sent[0].mentions
     assert not sent[0].mention_everyone and not sent[0].role_mentions
+    custom_ids = [child.custom_id for row in sent[0].components for child in row.children]
+    assert custom_ids == [f"inmu:delete-link:{live.me}"], "the poster's delete button is missing"
 
 
 async def test_reminder_delivery(live: Live) -> None:
