@@ -1,8 +1,10 @@
 import asyncio
 import contextlib
 import io
+import json
 import logging
 import logging.handlers
+import re
 import time
 import types
 from dataclasses import dataclass
@@ -23,7 +25,9 @@ from discord_codex_bot.bot import (
     with_quoted_message,
 )
 from discord_codex_bot.config import Config
+from discord_codex_bot.earlier import read_earlier
 from discord_codex_bot.linkclean import snowflake_before
+from discord_codex_bot.summary import render_transcript
 from discord_codex_bot.ui import NOT_YOUR_LINK, LinkDeleteView
 
 
@@ -382,6 +386,8 @@ class _FakeChannel:
         self.ids: list[int] = []
         self.references: list[object] = []
         self.components: list[list[dict]] = []
+        self.allowed: list[dict] = []
+        self.removed: list[int] = []  # the Bot's own messages it took down again
 
     def permissions_for(self, user: object) -> types.SimpleNamespace:
         assert isinstance(user, discord.Member)
@@ -397,7 +403,14 @@ class _FakeChannel:
         self.components.append(view.to_components() if view else [])
         # A real-looking snowflake: the repost table prunes ids older than its retention.
         self.ids.append(snowflake_before(0) + len(self.sent))
-        return types.SimpleNamespace(id=self.ids[-1])
+        self.allowed.append(mentions)
+        posted = types.SimpleNamespace(id=self.ids[-1])
+
+        async def delete() -> None:
+            self.removed.append(posted.id)
+
+        posted.delete = delete
+        return posted
 
 
 def _fake_message(
@@ -412,6 +425,10 @@ def _fake_message(
         stickers=[],
         reference=None,
         thread=None,
+        mentions=[],
+        raw_mentions=[int(i) for i in re.findall(r"<@!?([0-9]{15,20})>", content)],
+        raw_role_mentions=[int(i) for i in re.findall(r"<@&([0-9]{15,20})>", content)],
+        mention_everyone=False,
     )
 
     async def delete() -> None:
@@ -441,14 +458,144 @@ async def test_linkclean_degrades_to_append_when_it_cannot_delete(client) -> Non
     assert channel.sent == ["https://a.example/x"]
 
 
-async def test_linkclean_appends_only_the_changed_links_of_a_text_message(client) -> None:
+async def test_linkclean_reposts_a_text_message_with_its_words(client) -> None:
     channel = _FakeChannel(manage_messages=True)
+    text = "**看** https://a.example/x?utm_source=mail\n> 還有 https://b.example/y 🔥\n@everyone"
+    message = _fake_message(text, channel)
+    await client._linkclean(message)
+    assert message.deleted == 1 and channel.removed == []
+    assert channel.sent == [f"<@{USER}>\n" + text.replace("?utm_source=mail", "")]
+    # Only the author is pinged, whatever the text says.
+    assert channel.allowed == [{"parse": [], "users": [USER]}]
+
+
+async def test_linkclean_appends_only_the_changed_links_when_it_cannot_delete(client) -> None:
+    channel = _FakeChannel(manage_messages=False)
     message = _fake_message(
         "看這個 https://a.example/x?utm_source=mail 還有 https://b.example/y", channel
     )
     await client._linkclean(message)
     assert message.deleted == 0
     assert channel.sent == ["https://a.example/x"]
+
+
+OTHER = 333333333333333333
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        f"<@{OTHER}> 看 https://a.example/x?utm_source=mail",
+        f"<@&{OTHER}> 看 https://a.example/x?utm_source=mail",
+        "這段 `https://a.example/x?utm_source=mail` 有追蹤參數",
+        "看https://a.example/x?utm_source=mail這個好看",
+        "https://a.example/x?utm_source=mail這個好看",
+        "看 https://a.example/x?q=好&utm_source=mail好",
+        "**粗體 https://a.example/x?utm_source=mail** 後面",
+        f"看 https://a.example/x?utm_source=mail <:nitro:{OTHER}>",
+        "看 https://a.example/x?utm_source=mail " + "字" * 1980,
+    ],
+    ids=["member", "role", "code", "glued", "glued-only", "glued-twice", "bold", "foreign-emoji", "long"],
+)
+async def test_a_message_the_repost_would_change_stays(client, content) -> None:
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message(content, channel)
+    await client._linkclean(message)
+    assert message.deleted == 0
+    assert channel.sent == ["https://a.example/x?q=好" if "q=好" in content else "https://a.example/x"]
+
+
+async def test_a_message_that_pinged_everyone_stays(client) -> None:
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message("@everyone https://a.example/x?utm_source=mail", channel)
+    message.mention_everyone = True
+    await client._linkclean(message)
+    assert message.deleted == 0 and channel.sent == ["https://a.example/x"]
+
+
+async def test_emoji_of_a_server_the_bot_is_in_do_not_keep_the_original(
+    client, monkeypatch
+) -> None:
+    monkeypatch.setattr(client, "get_emoji", lambda emoji_id: emoji_id == OTHER)
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message(f"<a:ok:{OTHER}> https://a.example/x?utm_source=mail", channel)
+    await client._linkclean(message)
+    assert message.deleted == 1
+    assert channel.sent == [f"<@{USER}>\n<a:ok:{OTHER}> https://a.example/x"]
+
+
+@pytest.mark.parametrize("wrapped", ["[作品]({})", "<{}>"])
+async def test_a_wrapped_link_is_reposted_unless_it_needs_bars_or_pages(
+    client, monkeypatch, wrapped
+) -> None:
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message("看 " + wrapped.format("https://a.example/x?utm_source=mail"), channel)
+    await client._linkclean(message)
+    assert channel.sent == [f"<@{USER}>\n看 " + wrapped.format("https://a.example/x")]
+    _x_post(monkeypatch, 11)
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message("看 " + wrapped.format("https://x.com/u/status/1"), channel)
+    await client._linkclean(message)
+    assert message.deleted == 0 and channel.sent == [f"{_page(1)} {_page(2)}"]
+
+
+@pytest.mark.parametrize("content", ["{} 這是什麼", "{}"])
+async def test_a_reply_that_asks_the_bot_stays_for_the_answer_to_reply_to(
+    client, monkeypatch, content
+) -> None:
+    bot = types.SimpleNamespace(id=123)
+    client._connection.user = bot
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message(content.format("https://a.example/x?utm_source=mail"), channel)
+    message.mentions = [bot]  # the ping of a reply
+    message.reference = discord.MessageReference(message_id=1, channel_id=channel.id)
+    answer = types.SimpleNamespace(id=1, author=bot, content="這是我的回答")
+    monkeypatch.setattr(client, "_referenced", _resolving(answer))
+    await client._linkclean(message)
+    assert message.deleted == 0 and channel.sent == ["https://a.example/x"]
+    # A reply to a repost only pings the Bot: no question, so it is replaced like any other.
+    message.reference.message_id = snowflake_before(1)
+    client.linkclean.remember_repost(message.reference.message_id)
+    await client._linkclean(message)
+    assert message.deleted == 1
+    assert channel.allowed[-1]["replied_user"] is True  # it pinged, so its repost does
+
+
+async def test_an_original_edited_or_deleted_meanwhile_wins_over_the_repost(client) -> None:
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message("看 https://a.example/x?utm_source=mail", channel)
+    send = channel.send
+
+    async def edited_while_sending(text, **kwargs):
+        posted = await send(text, **kwargs)
+        message.content = "改好了"
+        return posted
+
+    channel.send = edited_while_sending
+    await client._linkclean(message)
+    assert message.deleted == 0 and channel.removed == channel.ids and len(channel.ids) == 1
+
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message("看 https://a.example/x?utm_source=mail", channel)
+
+    async def already_gone():
+        raise _http_error(discord.NotFound, 404)
+
+    message.delete = already_gone
+    await client._linkclean(message)
+    assert channel.removed == channel.ids and len(channel.ids) == 1
+
+
+async def test_an_edit_during_the_link_lookup_keeps_the_original(client, monkeypatch) -> None:
+    channel = _FakeChannel(manage_messages=True)
+    message = _fake_message("看 https://x.com/u/status/1?s=20", channel)
+
+    async def edited_while_looking(url, fetch, paging=True):
+        message.content = "改好了"
+
+    monkeypatch.setattr(embedfix, "pick", edited_while_looking)
+    await client._linkclean(message)
+    assert message.deleted == 0 and channel.sent == ["https://x.com/u/status/1"]
 
 
 async def test_linkclean_stays_quiet_when_clean_disabled_or_not_our_guild(client) -> None:
@@ -475,10 +622,12 @@ async def test_embedfix_swaps_verified_post_links_and_keeps_the_rest(client, mon
     channel = _FakeChannel(manage_messages=True)
     message = _fake_message("看 https://x.com/u/status/1?s=20 和 https://x.com/u/status/2", channel)
     await client._linkclean(message)
-    assert message.deleted == 0
+    assert message.deleted == 1
     # status/1 is embed-fixed (its tracking param was stripped first); status/2 had no
-    # verified proxy page and stays as posted, so nothing is appended for it.
-    assert channel.sent == ["https://fixupx.com/u/status/1"]
+    # verified proxy page and stays as posted.
+    assert channel.sent == [
+        f"<@{USER}>\n看 https://fixupx.com/u/status/1 和 https://x.com/u/status/2"
+    ]
     client.linkclean.set_embedfix(GUILD, False)
     channel = _FakeChannel(manage_messages=True)
     message = _fake_message("https://x.com/u/status/1", channel)
@@ -502,8 +651,8 @@ async def test_embedfix_spoilers_rated_works_and_keeps_member_spoilers(client, m
     await client._linkclean(message)
     assert message.deleted == 1
     assert channel.sent == [f"<@{USER}>\n||https://phixiv.net/artworks/1||"]
-    # ...and so does an appended copy under a text message.
-    channel = _FakeChannel(manage_messages=True)
+    # ...and so does an appended copy under a message that stays.
+    channel = _FakeChannel(manage_messages=False)
     message = _fake_message("看 https://www.pixiv.net/artworks/1 這張", channel)
     await client._linkclean(message)
     assert channel.sent == ["||https://phixiv.net/artworks/1||"]
@@ -608,7 +757,7 @@ async def test_page_links_past_five_previews_go_to_at_most_two_more_messages(
     assert all(client.linkclean.is_repost(i) for i in channel.ids)  # overflow too
     # Twenty pages: three messages in all, pages 16-20 dropped.
     _x_post(monkeypatch, 200)
-    channel = _FakeChannel(manage_messages=True)
+    channel = _FakeChannel(manage_messages=False)
     message = _fake_message("看這個 https://x.com/u/status/1", channel)
     message.id = 2
     await client._linkclean(message)
@@ -679,7 +828,7 @@ async def test_a_members_fixvx_link_with_tracking_gets_its_pages_in_links_mode(
     link = "https://fixvx.com/u/status/1"
     for mode, sent in (("links", [_page(2)]), ("all", [f"{link} {_page(2)}"])):
         client.linkclean.set(GUILD, mode)
-        channel = _FakeChannel(manage_messages=True)
+        channel = _FakeChannel(manage_messages=False)
         message = _fake_message(f"看 {link}?utm_source=mail", channel)
         message.id = 1
         await client._linkclean(message)
@@ -3474,7 +3623,11 @@ async def test_reply_ping_to_a_repost_is_not_a_question_but_a_typed_mention_is(
     assert accessed == ["called", "called"]
     # A repost from before the table existed is recognised by its shape.
     old = types.SimpleNamespace(
-        id=2, author=bot, content=f"<@{USER}>\n||https://fixupx.com/u/status/1||"
+        id=2,
+        author=bot,
+        guild=types.SimpleNamespace(me=bot),
+        content=f"<@{USER}>\n||https://fixupx.com/u/status/1||",
+        components=[],
     )
     reply.reference = types.SimpleNamespace(message_id=2, resolved=None)
     monkeypatch.setattr(client, "_referenced", _resolving(old))
@@ -3490,6 +3643,100 @@ def _resolving(quoted):
         return quoted
 
     return referenced
+
+
+def _received(client, content: str, author: int, components: list, mentions: list[int]):
+    """A guild message as Discord sends it, parsed by discord.py."""
+
+    def user(user_id: int) -> dict:
+        name = {123: "Inmu King", USER: "小明", OTHER: "阿花"}[user_id]
+        return {"id": str(user_id), "username": name, "discriminator": "0", "avatar": None}
+
+    client._connection.user = discord.ClientUser(state=client._connection, data=user(123))
+    guild = types.SimpleNamespace(id=GUILD, me=client.user, get_member=lambda _id: None)
+    channel = types.SimpleNamespace(id=ALLOWED, guild=guild, type=discord.ChannelType.text)
+    data = {
+        "id": "4242",
+        "channel_id": str(ALLOWED),
+        "author": user(author) | {"bot": author == 123},
+        "content": content,
+        "timestamp": "2026-01-01T00:00:00+00:00",
+        "edited_timestamp": None,
+        "tts": False,
+        "mention_everyone": False,
+        "mentions": [user(user_id) for user_id in mentions],
+        "mention_roles": [],
+        "attachments": [],
+        "embeds": [],
+        "pinned": False,
+        "type": 0,
+        "components": components,
+    }
+    return discord.Message(state=client._connection, channel=channel, data=data)
+
+
+async def test_the_words_of_a_repost_are_its_members_not_the_bots(client) -> None:
+    channel = _FakeChannel(manage_messages=True)
+    await client._linkclean(_fake_message("看這個 https://a.example/x?utm_source=mail", channel))
+    [posted], [components] = channel.sent, channel.components
+    repost = _received(client, posted, 123, components, [USER])
+    line = json.loads(render_transcript([repost]))
+    assert (line["author"], line["text"]) == ("小明", "看這個 https://a.example/x")
+    assert "bot" not in line
+    # The same where an earlier turn is read back with the message it replied to.
+    question = _received(client, "這是什麼", USER, [], [])
+    question.reference = discord.MessageReference(message_id=2, channel_id=ALLOWED)
+    answer = _received(client, "答案", 123, [], [])
+    answer.reference = discord.MessageReference(message_id=1, channel_id=ALLOWED)
+    messages = {1: question, 2: repost, 3: answer}
+
+    async def fetch_message(message_id):
+        return messages[message_id]
+
+    reader = types.SimpleNamespace(id=ALLOWED, fetch_message=fetch_message)
+    text, _ = await read_earlier(reader, [3], USER, 123, 1, client.config)
+    quoted = json.loads(text.splitlines()[1])["quoted"]
+    assert (quoted["author"], quoted["author_id"]) == ("小明", USER)
+    assert quoted["text"] == "看這個 https://a.example/x"
+    # Neither a member nor an answer of the Bot's can put words in someone's mouth.
+    for author, name, rows in ((OTHER, "阿花", components), (123, "Inmu King", [])):
+        line = json.loads(render_transcript([_received(client, posted, author, rows, [USER])]))
+        assert (line["author"], line["text"]) == (name, posted)
+    # Nor does the delete button of one member vouch for a line that names another.
+    wrong = _received(client, f"<@{OTHER}>\n好", 123, components, [OTHER])
+    assert json.loads(render_transcript([wrong]))["author"] == "Inmu King"
+
+
+async def test_replying_to_an_old_repost_with_text_asks_nothing_and_quotes_its_member(
+    client, monkeypatch
+) -> None:
+    channel = _FakeChannel(manage_messages=True)
+    components = LinkDeleteView(USER).to_components()
+    # Its id is no longer in the repost table (REPOST_RETENTION_DAYS).
+    repost = _received(client, f"<@{USER}>\n看這個 https://a.example/x", 123, components, [USER])
+    monkeypatch.setattr(client, "_referenced", _resolving(repost))
+    monkeypatch.setattr(client, "_access", lambda *_args: None)
+    prompts: list[str] = []
+
+    def validate(prompt, attachments):
+        prompts.append(prompt)
+        return "擋下"
+
+    monkeypatch.setattr(client, "_validate", validate)
+    reply = _fake_message("這是什麼", channel)
+    reply.author.bot = False
+    reply.mentions = [client.user]
+    reply.reference = types.SimpleNamespace(message_id=4242, resolved=None)
+
+    async def replied(text, **kwargs):
+        pass
+
+    reply.reply = replied
+    await client.on_message(reply)
+    assert prompts == []
+    reply.content = "<@123> 這是什麼"
+    await client.on_message(reply)
+    assert prompts == [with_quoted_message("這是什麼", "小明", "看這個 https://a.example/x", 0)]
 
 
 def _delete_ids(channel: _FakeChannel) -> list[list[str]]:
