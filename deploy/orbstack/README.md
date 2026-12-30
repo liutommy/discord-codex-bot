@@ -78,6 +78,11 @@ version started, and starts the stack through `dcb-up` again. Volumes and state 
 back, so a commit that changes a stored format has to stay readable by the previous version. A
 network outage that starts during a deploy counts as a failure too.
 
+After a good deploy it removes the images of older versions and trims the Docker build cache to
+`DCB_BUILD_CACHE_MAX` (10GB when unset), least recently used first, so the next build still finds
+the layers of this one. When the trim fails, `dcb-deploy.log` gets a `WARN` line and the deploy
+still counts as good.
+
 `$DCB_STATEDIR/deploying` exists while a deploy runs. When a reboot or a kill cuts one off, the file
 stays: the next `dcb-up` (at the latest 5 minutes later) starts nothing from the half-finished state
 and calls `dcb-deploy --recover`, which rolls back in the same way.

@@ -60,6 +60,9 @@ DCB_WAKE_AFTER=600
 # dcb-auto-deploy: the GitHub Actions job that must have passed on a commit of main before it is
 # deployed (the job name in .github/workflows/ci.yml).
 DCB_DEPLOY_CHECK=test
+# dcb-deploy: after a good deploy the Docker build cache is trimmed to this size, oldest use first.
+# Below the size of one full build (about 5 GB, 2026-12-30), deploys build unchanged layers again.
+DCB_BUILD_CACHE_MAX=10GB
 
 # Local LLM relay (deploy/orbstack/mac/dcb-llm-relay.py): the Mac keeps socat listeners on
 # 172.31.254.1 (the gateway of compose.yaml's llm network, bridge br-dcb-llm) at this port, and
