@@ -14,6 +14,7 @@ from . import tags
 from .attachments import download_attachment, remove_request_dir, validate_attachment
 from .config import Config
 from .output import PROMPT_ECHO_CHARS, truncate
+from .ui import spoken
 
 LOGGER = logging.getLogger(__name__)
 # Answers examined per read, newest first: each costs a fetch (two with its question), and a
@@ -99,10 +100,11 @@ async def read_earlier(
 
     def original(message):
         # JSON strings keep member-supplied newlines from forging another speaker's record.
+        author, text = spoken(message)
         return {
-            "author": message.author.display_name,
-            "author_id": message.author.id,
-            "text": message.content,
+            "author": author.display_name,
+            "author_id": author.id,
+            "text": text,
             "embeds": [
                 {"url": embed.url, "title": embed.title, "description": embed.description}
                 for embed in message.embeds

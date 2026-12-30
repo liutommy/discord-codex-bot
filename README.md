@@ -86,7 +86,7 @@ same permissions as the production Bot, and every message it posts is deleted wh
    - **Embed Links**: previews of the fixed X and Facebook links.
 
    Two more are optional; without them the feature runs in a lesser form:
-   - **Manage Messages**: link cleaning replaces a links-only message instead of appending the
+   - **Manage Messages**: link cleaning replaces the member's message instead of appending the
      clean links below it. It is the only permission that lets the Bot delete a member's message.
    - **Manage Threads**: emoji backfill reads archived private threads it did not join.
 
@@ -981,12 +981,26 @@ subscription quota. The serial queue limits concurrency but does not create addi
 
 ### Shared-link cleaning
 
-`/<prefix>-linkclean` sets the per-server mode from a menu: `all` (default) replaces
-links-only messages and appends clean links under messages that also carry text; `links`
+`/<prefix>-linkclean` sets the per-server mode from a menu: `all` (default) reposts
+the message, its text included, with clean links and then deletes the original; `links`
 only replaces links-only messages and never appends, so a message with text is left exactly as
 posted (and with no Manage Messages nothing happens); `off` disables the member-visible part.
 `status` reports the current mode. The server owner, Administrator, Manage Guild, or
 operators listed in `LINKCLEAN_ADMIN_IDS` may use this command.
+
+The repost names the author on its first line, keeps the reply it was, and has a delete button
+for the author, who cannot edit it. The original stays, and in `all` mode the changed links are
+appended below it, when reposting would lose or change something:
+
+- the Bot has no Manage Messages, or the repost would pass 2,000 characters
+- it has attachments or stickers, is a forward, or started a thread
+- it @mentions a member, a role or everyone, because their notification would point at a deleted
+  message, or it asks the Bot something, because the answer replies to it
+- it has code formatting, emoji of a server the Bot is not in, or words typed right after a link
+  with no space that cleaning would remove with the link's parameters
+
+An original that is edited or deleted while the Bot is posting wins, and the repost is removed.
+Channel summaries and quoted replies attribute a repost to the member who wrote it.
 
 Two layers remove tracking parameters. The [ClearURLs](https://gitlab.com/ClearURLs/rules)
 rule set (LGPL-3.0, 200+ site-scoped providers, refreshed by `data-refresh` and reloaded by the
@@ -1037,7 +1051,7 @@ and gifs alike; fixupx ignores the suffix (verified 2026-11-14). The `x多圖分
 
 Discord previews at most 5 links per message, so page links that do not fit go into further
 messages; the Bot posts at most 3 messages per member message (the repost or first appended
-message included) and drops and logs pages beyond that. An appended note under a text message
+message included) and drops and logs pages beyond that. An appended note under a message that stays
 still posts each changed link on its own, as before. Every page link of a sensitive or
 member-spoilered post is spoilered.
 

@@ -117,6 +117,7 @@ from .linkclean import (
     SwitchStore,
     appended,
     is_link_only,
+    keeps_words,
     overflow_messages,
     plan,
     replacement,
@@ -212,6 +213,7 @@ from .ui import (
     LinkDeleteView,
     StyleModal,
     recover_exchange,
+    spoken,
 )
 from .usage import probe_rate_limits, read_rate_limits
 from .wishes import (
@@ -2531,15 +2533,14 @@ class DiscordCodexClient(discord.Client):
 
     async def _linkclean(self, message: discord.Message) -> None:
         """Strip tracking params from the links a member just shared, per the guild mode.
-        `all`: a links-only message is replaced (original deleted, clean links reposted with
-        the author @'d); anything else keeps its text and only the changed links are appended
-        below; a links-only message the Bot cannot delete degrades to the append. `links`:
-        only the replacement, never an append -- a message with text, or one the Bot cannot
-        replace, is left exactly as posted. `off`: nothing. Page links of an X post with many
-        media (the `xpages` knob) travel with their link and spill into at most
-        MESSAGES_PER_POST messages in all. Every message posted here carries a button with which
-        the author can delete it. The caller contains failures so mention handling
-        continues."""
+        `all`: the message is replaced (reposted with its text, clean links and the author @'d,
+        then the original deleted); one `_repost` must not replace stays, and only the changed
+        links are appended below. `links`: only links-only messages are replaced, and nothing is
+        appended -- any other message is left exactly as posted. `off`: nothing.
+        Page links of an X post with many media (the `xpages` knob) travel with their link and
+        spill into at most MESSAGES_PER_POST messages in all. Every message posted here carries a
+        button with which the author can delete it. The caller contains failures so mention
+        handling continues."""
         guild = message.guild
         if guild is None:
             return
@@ -2555,7 +2556,8 @@ class DiscordCodexClient(discord.Client):
         mode = self.linkclean.mode(guild.id)
         if mode == "off":
             return
-        raw = find_urls(message.content, MAX_URLS, clean=False)
+        content = message.content  # an edit while the links are looked up changes the message
+        raw = find_urls(content, MAX_URLS, clean=False)
         clean = [strip_tracking(url) for url in raw]
         fixes = await self._embedfix(guild.id, clean)
         # A fix that keeps the link is a fill (the member's own vxtwitter / fixvx link); a
@@ -2564,15 +2566,16 @@ class DiscordCodexClient(discord.Client):
             Link(r, fix.url, fix.spoiler, fix.more, own=fix.url == c) if fix else Link(r, c)
             for r, c, fix in zip(raw, clean, fixes, strict=True)
         ]
-        outcome = plan(message.content, raw, [link.clean for link in links])
+        outcome = plan(content, raw, [link.clean for link in links])
         if outcome is None and not any(link.more for link in links):
             return
-        links_only = outcome is not None and outcome[2]  # nothing changed: nothing to replace
-        if links_only and await self._repost(message, links):
+        # No outcome: nothing changed, so nothing to replace.
+        replace = outcome is not None and (mode == "all" or outcome[2])
+        if replace and await self._repost(message, content, links):
             return
         # `links` never appends a cleaned copy; the pages a member's own link lacks are added
         # in either mode (the `xpages` knob chose them).
-        messages, overflow = appended(message.content, links, copies=mode == "all")
+        messages, overflow = appended(content, links, copies=mode == "all")
         # Individual URLs keep each send within Discord's limit. Oversized URLs remain
         # in the untouched original instead of being truncated into broken links.
         for text in messages:
@@ -2585,11 +2588,13 @@ class DiscordCodexClient(discord.Client):
                 self._remember_repost(posted)
         await self._overflow(message, overflow, first=len(messages))
 
-    async def _repost(self, message: discord.Message, links: list[Link]) -> bool:
-        """Replace a links-only message with its delivered links; False (nothing sent) when
-        the Bot cannot: no Manage Messages, content it would lose, or too long a result."""
+    async def _repost(self, message: discord.Message, content: str, links: list[Link]) -> bool:
+        """Replace a message with its text (`content`, as read) and delivered links; False
+        (nothing sent) when the original must stay: no Manage Messages, something the repost
+        would lose or change, too long a result, a question the Bot is about to answer by
+        replying to it, or people it pings, whose notification would point at nothing."""
         member = message.guild.me if message.guild else None
-        text, overflow = replacement(message.content, links)
+        text, overflow = replacement(content, links)
         text = f"<@{message.author.id}>\n{text}"
         reply_to = _reply_reference(message)
         can_replace = (
@@ -2600,6 +2605,12 @@ class DiscordCodexClient(discord.Client):
             and (message.reference is None or reply_to is not None)
             and message.thread is None
             and len(text) <= 2000
+            and keeps_words(content, links)
+            # The Bot can only post emoji of servers it is in; any other turns into its name.
+            and all(self.get_emoji(int(e)) for _, _, e in CUSTOM_EMOJI.findall(content))
+            and not (message.raw_mentions or message.raw_role_mentions or message.mention_everyone)
+            and not await self._asks_bot(message)
+            and message.content == content
         )
         if not can_replace:
             return False
@@ -2607,13 +2618,25 @@ class DiscordCodexClient(discord.Client):
         posted = await message.channel.send(
             text,
             allowed_mentions=discord.AllowedMentions(
-                users=[message.author], everyone=False, roles=False, replied_user=True
+                users=[message.author],
+                everyone=False,
+                roles=False,
+                # With no one @'d in the text, the only mention is the ping of a reply.
+                replied_user=bool(message.mentions),
             ),
             view=LinkDeleteView(message.author.id),
             **({"reference": reply_to} if reply_to is not None else {}),
         )
         self._remember_repost(posted)
-        await message.delete()
+        stale = message.content != content  # edited meanwhile: the original has the newer words
+        if not stale:
+            try:
+                await message.delete()
+            except discord.NotFound:  # the member or a moderator took it down meanwhile
+                stale = True
+        if stale:
+            await posted.delete()
+            return True
         # After the deletion: a failed overflow send must not leave the original behind too.
         await self._overflow(message, overflow, first=1)
         return True
@@ -2667,10 +2690,20 @@ class DiscordCodexClient(discord.Client):
         else:
             LOGGER.info("Link delete message=%s user=%s", message_id, interaction.user.id)
 
+    async def _asks_bot(self, message: discord.Message) -> bool:
+        """Whether `message` is a question for the Bot: it mentions the Bot, and not merely
+        through the ping of a reply to a cleaned-link repost; there only a typed @ is one."""
+        if self.user not in message.mentions:
+            return False
+        return mentions_explicitly(
+            message.content, self.user.id
+        ) or not await self._replies_to_repost(message)
+
     async def _replies_to_repost(self, message: discord.Message) -> bool:
         """Whether `message` replies to one of the Bot's cleaned-link reposts: by id for those
         posted since the table existed, else by shape (the Bot's own message that is nothing
-        but an optional leading @author line and links) for the ones posted before."""
+        but an optional leading @author line and links, or carries a member's words: `spoken`)
+        for the older ones."""
         replied_to = message.reference.message_id if message.reference else None
         if replied_to is None:
             return False
@@ -2679,6 +2712,8 @@ class DiscordCodexClient(discord.Client):
         quoted = await self._referenced(message)
         if quoted is None or quoted.author != self.user:
             return False
+        if spoken(quoted)[0] != quoted.author:
+            return True
         body = re.sub(r"^<@!?\d+>\n", "", quoted.content or "")
         urls = find_urls(body, MAX_URLS, clean=False)
         return bool(urls) and is_link_only(body, urls)
@@ -5711,11 +5746,7 @@ class DiscordCodexClient(discord.Client):
             LOGGER.exception(
                 "linkclean failed channel=%s; continuing mention handling", message.channel.id
             )
-        if self.user not in message.mentions:
-            return
-        # A reply to a cleaned-link repost pings the Bot too; only a typed @ is a question.
-        typed = mentions_explicitly(message.content, self.user.id)
-        if not typed and await self._replies_to_repost(message):
+        if not await self._asks_bot(message):
             return
         guild_id = message.guild.id if message.guild else None
         reason = self._access(guild_id, message.channel, message.channel.id)
@@ -5738,9 +5769,8 @@ class DiscordCodexClient(discord.Client):
             ]
             attachments.extend(usable)
             images = [a for a in usable if (a.content_type or "").startswith("image/")]
-            prompt = with_quoted_message(
-                prompt, quoted.author.display_name, quoted.content, len(images)
-            )
+            author, content = spoken(quoted)
+            prompt = with_quoted_message(prompt, author.display_name, content, len(images))
         reason = self._validate(prompt, attachments)
         if reason:
             await message.reply(reason, mention_author=False)
