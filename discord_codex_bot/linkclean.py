@@ -54,8 +54,9 @@ def snowflake_before(days: float, now: float | None = None) -> int:
 
 _WORD = re.compile(r"\w")
 # What a member may have typed right after a link with no space, which the URL pattern takes as
-# part of it: text in another script (`...?utm_source=mail這個好看`) and closing markdown.
-_GLUED = re.compile(r"[^\x00-\x7f]|[*~|]")
+# part of it: text in another script (`...?utm_source=mail這個好看`) and closing markdown (`_`
+# only at the end: inside, it is in most tracking params).
+_GLUED = re.compile(r"[^\x00-\x7f]|[*~|]|_+$")
 
 MODES = {"all": "全部清洗", "links": "只清洗純連結", "off": "全關"}
 DEFAULT_MODE = "all"
