@@ -10,6 +10,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from discord import Permissions
+
 from discord_codex_bot.config import DISCORD_ID
 
 TOKEN = "DISCORD_TEST_BOT_TOKEN"
@@ -78,6 +80,8 @@ def bot_env(settings: LiveSettings, state: Path, repo: Path) -> dict[str, str]:
         "PERMANENT_MEMORY_DIR": str(repo / "permanent"),
         "SEARCH_URL": "",
         "SANDBOX_URL": "",
+        # agy's usage reader would spawn a CLI the runner does not have.
+        "AGY_USAGE_MINUTES": "0",
     }
 
 
@@ -91,3 +95,60 @@ def run_marker(env: Mapping[str, str]) -> str:
         if run
         else f"dcb-integration local-{uuid.uuid4().hex[:8]}"
     )
+
+
+@dataclass(frozen=True)
+class Need:
+    """One channel permission the Bot uses: discord.Permissions' attribute, the name the
+    Developer Portal and the role settings show, and what the Bot does with it."""
+
+    flag: str
+    label: str
+    why: str
+
+
+# What the Bot's code uses in an allowed channel (and the threads under it). The invite in the
+# README asks for exactly these; the live preflight fails on a missing one and names it.
+REQUIRED = (
+    Need("view_channel", "View Channels", "see the allowed channels at all"),
+    Need("send_messages", "Send Messages", "answers, reminders, tracking and wish notices"),
+    Need("send_messages_in_threads", "Send Messages in Threads", "answers inside threads"),
+    Need(
+        "read_message_history",
+        "Read Message History",
+        "replying to the question, earlier turns, /summary, reactions, emoji backfill",
+    ),
+    Need("attach_files", "Attach Files", "images in answers and from /image"),
+    Need("embed_links", "Embed Links", "previews of the fixed X / Facebook links"),
+)
+# Features that work without these, in a lesser form.
+OPTIONAL = (
+    Need(
+        "manage_messages",
+        "Manage Messages",
+        "link cleaning replaces a links-only message (without it the clean links are appended)",
+    ),
+    Need(
+        "manage_threads",
+        "Manage Threads",
+        "emoji backfill reads archived private threads it did not join",
+    ),
+)
+
+
+def permission_value(needs: tuple[Need, ...]) -> int:
+    """The `permissions=` number of an invite URL that grants `needs`."""
+    return Permissions(**{need.flag: True for need in needs}).value
+
+
+def permission_gaps(permissions: object) -> tuple[list[Need], list[Need]]:
+    """(missing required, missing optional) for a discord.Permissions."""
+
+    def missing(needs: tuple[Need, ...]) -> list[Need]:
+        return [need for need in needs if not getattr(permissions, need.flag)]
+
+    return missing(REQUIRED), missing(OPTIONAL)
+
+
+def describe(needs: list[Need]) -> str:
+    return "; ".join(f"{need.label} ({need.why})" for need in needs)
