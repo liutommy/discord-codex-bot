@@ -1,0 +1,8 @@
+{
+  "name": "dcb-visual",
+  "private": true,
+  "description": "Pinned Discord message components for the Bot's visual check (integration/visual).",
+  "dependencies": {
+    "@skyra/discord-components-core": "5.0.0"
+  }
+}

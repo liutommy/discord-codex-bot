@@ -30,3 +30,6 @@ deploy/orbstack/mac/dcb-llm-relay.config
 deploy/orbstack/mac/targets
 deploy/orbstack/mac/*.plist
 !deploy/orbstack/mac/com.example.*.plist
+
+# The visual check's pinned components (npm ci in integration/visual).
+integration/visual/node_modules/

@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Drives the Discord Codex Bot's verification surfaces. Run from anywhere inside the checkout.
+#
+#   verify setup         install the locked Python deps, Chromium, the fonts and the components
+#   verify doctor        is this machine able to render, in the baselines' environment?
+#   verify visual [DIR]  draw every scenario and diff it against the baselines (images -> DIR)
+#   verify live          the live checks against the Discord test server (needs DISCORD_TEST_*)
+#   verify clean         remove what this script installed under the checkout (node_modules)
+#
+# Evidence goes to DIR (default /tmp/dcb-verify/<UTC time>) and survives `clean`.
+set -euo pipefail
+
+root=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
+cd "$root"
+command=${1:-}
+case "$command" in
+  setup)
+    uv sync --frozen
+    uv run playwright install chromium
+    if ! fc-list | grep -q "Noto Sans CJK TC" || ! fc-list | grep -q "Noto Color Emoji"; then
+      echo "missing fonts: sudo apt-get install -y fonts-noto-cjk fonts-noto-color-emoji" >&2
+      exit 1
+    fi
+    (cd integration/visual && npm ci --ignore-scripts --no-audit --no-fund)
+    ;;
+  doctor)
+    uv run python -m integration.visual doctor
+    ;;
+  visual)
+    out=${2:-/tmp/dcb-verify/$(date -u +%Y%m%dT%H%M%SZ)}
+    mkdir -p "$out"
+    uv run python -m integration.visual check --out "$out" | tee "$out/report.txt"
+    ;;
+  live)
+    out=${2:-/tmp/dcb-verify/live-$(date -u +%Y%m%dT%H%M%SZ)}
+    mkdir -p "$out"
+    REQUIRE_DISCORD_LIVE=1 RUN_VISUAL_LIVE=1 VISUAL_OUT="$out" \
+      uv run pytest integration -p no:cacheprovider --tb=short -s | tee "$out/report.txt"
+    ;;
+  clean)
+    rm -rf "$root/integration/visual/node_modules"
+    ;;
+  *)
+    sed -n '2,10p' "$0" >&2
+    exit 2
+    ;;
+esac
