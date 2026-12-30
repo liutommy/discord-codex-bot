@@ -6,6 +6,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import signal
 import subprocess
 from pathlib import Path
 
@@ -19,11 +20,14 @@ pytestmark = pytest.mark.skipif(shutil.which("jq") is None, reason="the scripts 
 COMPOSE = {
     "services": {
         "bot": {"build": {"context": "."}, "image": "bot:local"},
+        "sandbox": {"build": {"context": "./sandbox"}, "image": "sandbox:local"},
         "searxng": {"image": "searxng/searxng:latest"},
-    }
+    },
+    "networks": {"default": {}},
 }
 # An image is a file named like its tag that holds the commit it was built from; $W/running holds
-# the commit the bot container runs.
+# the commit the bot container runs. compose.json is a file of the commit; containers/ and networks/
+# hold one file per container (by service) and network of the project.
 STUBS = {
     "runuser": 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
     "flock": '[ -n "$LOCK_BUSY" ] && exit 1; exit 0\n',
@@ -31,13 +35,24 @@ STUBS = {
     "docker": (
         'echo "docker $*" >> "$W/calls"\n'
         'case "$*" in\n'
-        '  *" config --format json") cat "$W/compose.json" ;;\n'
+        '  *" config --format json") cat "$W/repo/compose.json" ;;\n'
         '  *" build")\n'
         '    [ -n "$BUILD_FAIL" ] && { echo "pip: no such package"; exit 1; }\n'
-        '    git -C "$W/repo" rev-parse HEAD > "$W/images/bot:local" ;;\n'
+        '    git -C "$W/repo" rev-parse HEAD > "$W/images/bot:local"\n'
+        '    [ -n "$BUILD_KILLED" ] && kill -9 0\n'
+        '    cp "$W/images/bot:local" "$W/images/sandbox:local" ;;\n'
         '  "tag "*)\n'
-        '    [ "$3" = "$TAG_FAIL" ] && exit 1; cp "$W/images/$2" "$W/images/$3" ;;\n'
-        '  "ps -a "*) echo "bot $(cat "$W/running")"; echo "searxng s1" ;;\n'
+        '    case "$3" in $TAG_FAIL) exit 1 ;; esac; cp "$W/images/$2" "$W/images/$3" ;;\n'
+        '  "images "*) ls "$W/images" ;;\n'
+        '  "rmi "*) rm "$W/images/$2" ;;\n'
+        '  "ps -aq --filter network=net-new") echo c-bot ;;\n'
+        '  "ps -a "*) for c in $(ls "$W/containers"); do\n'
+        '    if [ $c = bot ]; then echo "bot $(cat "$W/running")"\n'
+        '    else echo "$c c-$c"; fi; done ;;\n'
+        '  "rm -f "*) rm "$W/containers/${3#c-}" ;;\n'
+        '  "network ls "*) for n in $(ls "$W/networks"); do echo "$n net-$n"; done ;;\n'
+        '  "network rm "*) [ "$3" = net-new ] && [ -e "$W/containers/bot" ] && exit 1\n'
+        '    rm "$W/networks/${3#net-}" ;;\n'
         '  *" ps -aq bot") echo cid ;;\n'
         '  "inspect -f "*)\n'
         '    if grep -qx "$(cat "$W/running")" "$W/bad"; then echo "$BAD_STATE"\n'
@@ -51,7 +66,10 @@ STUBS = {
 }
 DCB_UP = (
     'echo "dcb-up $*" >> "$W/calls"; [ -n "$UP_FAIL" ] && exit 1\n'
-    '[ -e "$W/repo/.hold" ] || cp "$W/images/bot:local" "$W/running"\n'
+    '[ -e "$W/repo/.hold" ] && exit 0\n'
+    'cp "$W/images/bot:local" "$W/running"\n'
+    'for k in services networks; do for n in $(jq -r ".$k | keys[]" "$W/repo/compose.json"); do\n'
+    '  [ $k = services ] && touch "$W/containers/$n" || touch "$W/networks/$n"; done; done\n'
 )
 
 
@@ -70,14 +88,17 @@ class Machine:
         _git(self.dev, "init", "-q", "-b", "main")
         self.old = self.commit("old")
         _git(tmp, "clone", "-q", str(self.dev), str(self.repo))
-        for directory in ("bin", "sbin", "images", "state"):
+        for directory in ("bin", "sbin", "images", "state", "containers", "networks"):
             (tmp / directory).mkdir()
         for name, body in STUBS.items():
             self._script(tmp / "bin" / name, "#!/bin/sh\n" + body)
         self._script(tmp / "sbin" / "dcb-up", "#!/bin/sh\n" + DCB_UP)
         shutil.copy(SBIN / "dcb-deploy", tmp / "sbin" / "dcb-deploy")
-        (tmp / "compose.json").write_text(json.dumps(COMPOSE))
-        (tmp / "images" / "bot:local").write_text(self.old + "\n")
+        for service in COMPOSE["services"]:
+            (tmp / "containers" / service).touch()
+        (tmp / "networks" / "default").touch()
+        for image in ("bot:local", "sandbox:local"):
+            (tmp / "images" / image).write_text(self.old + "\n")
         (tmp / "running").write_text(self.old + "\n")
         (tmp / "bad").touch()
         (tmp / "calls").touch()
@@ -92,9 +113,10 @@ class Machine:
         path.write_text(text)
         path.chmod(0o755)
 
-    def commit(self, text: str) -> str:
+    def commit(self, text: str, compose: dict = COMPOSE) -> str:
         (self.dev / "code").write_text(text)
-        _git(self.dev, "add", "code")
+        (self.dev / "compose.json").write_text(json.dumps(compose))
+        _git(self.dev, "add", "code", "compose.json")
         _git(self.dev, "commit", "-qm", text)
         return _git(self.dev, "rev-parse", "HEAD")
 
@@ -116,6 +138,7 @@ class Machine:
             capture_output=True,
             text=True,
             timeout=60,
+            start_new_session=True,  # BUILD_KILLED kills the whole process group
         )
         self.out = result.stdout + result.stderr
         return result.returncode
@@ -156,8 +179,16 @@ class Machine:
 
     def assert_live(self, sha: str) -> None:
         assert (self.read("running"), self.head) == (sha, sha), self.out
-        assert self.read("images/bot:local") == self.read("images/bot:last-good") == sha
+        for image in ("bot", "sandbox"):
+            assert self.read(f"images/{image}:local") == sha
+            assert self.read(f"images/{image}:dcb-good-{sha[:12]}") == sha
         assert self.read("state/deployed") == sha
+        assert not (self.state / "deploying").exists()
+
+    @property
+    def failures(self) -> list[str]:
+        """What dcb-wake.sh mails: "<commit> <what happened>" per failed deploy."""
+        return [line.split(" ", 2)[2] for line in self.read("state/deploy-failures").splitlines()]
 
 
 @pytest.fixture
@@ -176,8 +207,9 @@ def test_a_good_commit_goes_live_and_becomes_the_last_good_one(machine) -> None:
     machine.assert_live(new)
     assert "recreated: bot ;" in machine.out and "已連線" in machine.out
     assert not (machine.state / "deploy-failed").exists()
-    assert not (machine.state / "deploy-attempts").exists()
     assert not [c for c in machine.calls if c.startswith("docker tag searxng")]
+    # Only the newest good version keeps its tags.
+    assert not (machine.tmp / "images" / f"bot:dcb-good-{machine.old[:12]}").exists()
 
 
 @pytest.mark.parametrize("state", ["true unhealthy", "true starting", "false unhealthy"])
@@ -188,8 +220,9 @@ def test_a_commit_that_does_not_get_healthy_is_rolled_back(machine, state) -> No
     machine.break_commit(bad)
     assert machine.deploy(bad, BAD_STATE=state) == 1
     machine.assert_live(good)
-    record = machine.read("state/deploy-failed")
-    assert record.startswith(bad + " ") and f"rolled back to {good[:12]}; reason:" in record
+    assert machine.read("state/deploy-failed") == bad
+    (failure,) = machine.failures
+    assert failure.startswith(f"{bad} rolled back to {good[:12]}; reason: the bot")
 
 
 def test_the_first_deploy_rolls_back_to_what_was_running(machine) -> None:
@@ -202,7 +235,7 @@ def test_the_first_deploy_rolls_back_to_what_was_running(machine) -> None:
 def test_a_bot_that_never_connects_is_a_failure(machine) -> None:
     new = machine.commit("new")
     assert machine.deploy(new, CONN="未連線") == 1
-    assert "does not report connected" in machine.read("state/deploy-failed")
+    assert "does not report connected" in machine.failures[0]
     assert machine.read("state/deployed") == machine.old
 
 
@@ -210,33 +243,54 @@ def test_a_failed_build_keeps_the_running_version(machine) -> None:
     new = machine.commit("new")
     assert machine.deploy(new, BUILD_FAIL="1") == 1
     machine.assert_live(machine.old)
-    assert "pip: no such package" in machine.read("state/deploy-failed")
+    assert "pip: no such package" in machine.failures[0]
 
 
 def test_a_rollback_that_does_not_come_up_says_so(machine) -> None:
     new = machine.commit("new")
     assert machine.deploy(new, UP_FAIL="1") == 1
-    record = machine.read("state/deploy-failed")
-    assert f"rolled back to {machine.old[:12]}, but it is not up: dcb-up rc=1" in record
+    assert (
+        f"rolled back to {machine.old[:12]}, but it is not up: dcb-up rc=1" in machine.failures[0]
+    )
     assert machine.head == machine.old
+    # The files are back, so the next dcb-up may start them.
+    assert not (machine.state / "deploying").exists()
 
 
-def test_a_rollback_without_its_images_says_so(machine) -> None:
+def test_a_rollback_without_its_images_leaves_the_deploy_unfinished(machine) -> None:
     new = machine.commit("new")
-    assert machine.deploy(new, BUILD_FAIL="1", TAG_FAIL="bot:local") == 1
-    assert "ROLLBACK FAILED (image tags" in machine.read("state/deploy-failed")
+    assert machine.deploy(new, BUILD_FAIL="1", TAG_FAIL="*:local") == 1
+    assert f"ROLLBACK to {machine.old[:12]} FAILED" in machine.failures[0]
+    assert machine.read("state/deploying") == new  # dcb-up starts nothing and recovers later
+    assert not [c for c in machine.calls if c.startswith("dcb-up")]
 
 
-def test_a_deploy_that_cannot_be_recorded_is_reported(machine) -> None:
+@pytest.mark.parametrize("image", ["bot", "sandbox"])
+def test_a_version_whose_images_cannot_all_be_kept_is_rolled_back_whole(machine, image) -> None:
     good = machine.commit("good")
     assert machine.deploy(good) == 0
     new = machine.commit("new")
-    assert machine.deploy(new, TAG_FAIL="bot:last-good") == 1
-    assert "could not be recorded" in machine.read("state/deploy-failed")
-    assert machine.read("state/deployed") == good
+    assert machine.deploy(new, TAG_FAIL=f"{image}:dcb-good-{new[:12]}") == 1
+    assert "could not be recorded" in machine.failures[0]
+    machine.assert_live(good)
 
 
-def test_a_later_good_commit_clears_the_failure(machine) -> None:
+def test_a_rollback_removes_what_only_the_failed_version_had(machine) -> None:
+    good = machine.commit("good")
+    assert machine.deploy(good) == 0
+    more = {
+        "services": {**COMPOSE["services"], "worker": {"image": "worker:1"}},
+        "networks": {**COMPOSE["networks"], "new": {}},
+    }
+    bad = machine.commit("bad", more)
+    machine.break_commit(bad)
+    assert machine.deploy(bad) == 1
+    machine.assert_live(good)
+    assert {p.name for p in (machine.tmp / "containers").iterdir()} == set(COMPOSE["services"])
+    assert {p.name for p in (machine.tmp / "networks").iterdir()} == {"default"}
+
+
+def test_a_later_good_commit_keeps_the_failure_for_the_mail(machine) -> None:
     bad = machine.commit("bad")
     machine.break_commit(bad)
     assert machine.deploy(bad) == 1
@@ -244,6 +298,64 @@ def test_a_later_good_commit_clears_the_failure(machine) -> None:
     assert machine.deploy(fix) == 0, machine.out
     machine.assert_live(fix)
     assert not (machine.state / "deploy-failed").exists()
+    assert machine.failures[0].startswith(bad)
+
+
+def _cut_off(machine: Machine, sha: str) -> None:
+    """Killed in the build: the checkout has moved and only the first image is the new one."""
+    assert machine.deploy(sha, BUILD_KILLED="1") == -signal.SIGKILL
+    assert (machine.head, machine.read("images/bot:local")) == (sha, sha)
+    assert machine.read("images/sandbox:local") != sha
+
+
+def test_recover_rolls_a_cut_off_deploy_back(machine) -> None:
+    good = machine.commit("good")
+    assert machine.deploy(good) == 0
+    new = machine.commit("new")
+    _cut_off(machine, new)
+    assert machine.deploy("--recover") == 1
+    machine.assert_live(good)
+    assert machine.failures == [
+        f"{new} rolled back to {good[:12]}; reason: "
+        "the deploy was cut off before it finished (reboot or kill)"
+    ]
+    assert machine.auto(_check()) == 0  # not tried again
+    machine.assert_live(good)
+
+
+def test_recover_keeps_a_version_that_was_already_recorded(machine) -> None:
+    good = machine.commit("good")
+    assert machine.deploy(good) == 0
+    (machine.state / "deploying").write_text(good + "\n")  # killed right before its removal
+    assert machine.deploy("--recover") == 0
+    machine.assert_live(good)
+    assert machine.failures == []
+
+
+def test_a_deploy_by_hand_after_a_cut_off_one_starts_from_the_good_version(machine) -> None:
+    new = machine.commit("new")
+    _cut_off(machine, new)
+    assert machine.deploy(new, BUILD_FAIL="1") == 1
+    machine.assert_live(machine.old)
+    assert machine.deploy(new) == 0, machine.out
+    machine.assert_live(new)
+
+
+def test_the_same_failure_twice_in_a_row_is_one_line(machine) -> None:
+    new = machine.commit("new")
+    for _ in range(2):
+        assert machine.deploy(new, BUILD_FAIL="1") == 1
+    assert len(machine.failures) == 1
+
+
+def test_a_checkout_ahead_of_main_is_never_built(machine) -> None:
+    ahead = machine.commit("pushed, then taken back")
+    _git(machine.repo, "pull", "-q")
+    _git(machine.dev, "reset", "-q", "--hard", machine.old)
+    assert machine.deploy(machine.old) == 1
+    assert "commits that are not on main" in machine.failures[0]
+    assert machine.head == ahead
+    assert not [c for c in machine.calls if c.endswith(" build")]
 
 
 def test_a_commit_that_is_not_the_tip_changes_nothing(machine) -> None:
@@ -266,7 +378,7 @@ def test_tracked_local_changes_are_refused_and_kept(machine) -> None:
     assert machine.deploy(new) == 1
     assert (machine.repo / "code").read_text() == "edited by hand"
     assert machine.head == machine.old
-    assert "tracked local changes" in machine.read("state/deploy-failed")
+    assert "tracked local changes" in machine.failures[0]
 
 
 def test_hold_builds_but_does_not_mark_the_commit_good(machine) -> None:
@@ -274,7 +386,7 @@ def test_hold_builds_but_does_not_mark_the_commit_good(machine) -> None:
     (machine.repo / ".hold").touch()
     assert machine.deploy(new) == 0, machine.out
     assert machine.read("running") == machine.read("state/deployed") == machine.old
-    assert machine.read("images/bot:last-good") == machine.old
+    assert machine.read(f"images/bot:dcb-good-{machine.old[:12]}") == machine.old
 
 
 def test_auto_deploys_the_tip_once_ci_has_passed(machine) -> None:
@@ -325,25 +437,11 @@ def test_auto_tries_a_failed_commit_once_and_the_next_one_again(machine) -> None
     machine.assert_live(fix)
 
 
-def test_auto_gives_up_on_a_commit_whose_deploy_was_cut_off_twice(machine) -> None:
-    tip = machine.commit("new")
-    attempts = machine.state / "deploy-attempts"
-    attempts.write_text(f"{tip} 2\n")
-    assert machine.auto(_check(), LOCK_BUSY="1") == 0  # still running: not cut off
-    assert not (machine.state / "deploy-failed").exists()
+def test_auto_leaves_an_unfinished_deploy_alone(machine) -> None:
+    machine.commit("new")
+    (machine.state / "deploying").write_text("x\n")
     assert machine.auto(_check()) == 0
-    assert machine.read("state/deploy-failed").startswith(f"{tip} ")
-    assert machine.head == machine.old
-
-
-def test_auto_repeats_a_deploy_that_was_cut_off_once(machine) -> None:
-    tip = machine.commit("new")
-    (machine.state / "deploy-attempts").write_text(f"{tip} 1\n")
-    _git(machine.repo, "pull", "-q")  # the cut-off run had already moved the checkout
-    (machine.state / "deployed").write_text(machine.old + "\n")
-    shutil.copy(machine.tmp / "images" / "bot:local", machine.tmp / "images" / "bot:last-good")
-    assert machine.auto(_check()) == 0, machine.out
-    machine.assert_live(tip)
+    assert machine.calls == [] and machine.head == machine.old
 
 
 def test_auto_does_nothing_while_held(machine) -> None:

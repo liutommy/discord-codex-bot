@@ -48,7 +48,7 @@ retag() {  # retag <from tag> <to tag>: every built image
     for i in $imgs; do docker tag "${i%:*}:$1" "${i%:*}:$2" || return 1; done
 }
 remove_leftovers() {  # containers and networks of the project that the checked-out compose file does not have
-    local cfg name id
+    local cfg name id c
     cfg=$(compose --profile '*' config --format json 2>/dev/null) || return 1
     while read -r name id; do
         [ -n "$id" ] || continue
@@ -60,6 +60,8 @@ remove_leftovers() {  # containers and networks of the project that the checked-
         [ -n "$id" ] || continue
         echo "$cfg" | jq -e --arg n "$name" '(.networks // {}) | has($n)' >/dev/null && continue
         log "removing network $name, which is not in the compose file"
+        # A container on it was made from another compose file: dcb-up makes it again.
+        for c in $(docker ps -aq --filter "network=$id"); do docker rm -f "$c" >/dev/null || return 1; done
         docker network rm "$id" >/dev/null || return 1
     done <<< "$(docker network ls --filter "label=com.docker.compose.project=$DCB_PROJECT" \
         --format '{{.Label "com.docker.compose.network"}} {{.ID}}')"

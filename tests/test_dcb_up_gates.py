@@ -43,6 +43,7 @@ STUBS = {
 SBIN = {
     "dcb-firewall": 'echo "firewall" >> "$CALLS"; echo "firewall unchanged"\n',
     "dcb-probe": 'echo "probe $*" >> "$CALLS"; exit 0\n',
+    "dcb-deploy": 'echo "dcb-deploy $* held=$DCB_LOCK_HELD" >> "$CALLS"; exit 1\n',
 }
 
 
@@ -183,3 +184,25 @@ def test_a_compose_warning_on_stderr_does_not_stop_the_stack(tmp_path) -> None:
     rc, calls, log = _run(tmp_path, CONFIG_WARN="1", RUNNING="cid1")
     assert rc == 0, log
     assert not _stopped(calls), calls
+
+
+def _unfinished_deploy(tmp_path: Path) -> None:
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "deploying").write_text("abc\n")
+    (tmp_path / "state" / "bot-giving-up").write_text("since x\n")  # does not hold recovery back
+
+
+def test_a_cut_off_deploy_is_recovered_and_nothing_else_is_started(tmp_path) -> None:
+    _unfinished_deploy(tmp_path)
+    rc, calls, log = _run(tmp_path)
+    assert rc == 1 and "unfinished deploy found" in log, log
+    assert calls == ["firewall", "dcb-deploy --recover held=1"], calls
+
+
+def test_the_dcb_up_inside_a_deploy_starts_the_stack(tmp_path) -> None:
+    _unfinished_deploy(tmp_path)
+    (tmp_path / "state" / "bot-giving-up").unlink()
+    rc, calls, log = _run(tmp_path, DCB_LOCK_HELD="1")
+    assert rc == 0, log
+    assert any(c.endswith(" up -d") for c in calls), calls
+    assert not [c for c in calls if c.startswith("dcb-deploy")], calls

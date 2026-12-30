@@ -67,21 +67,27 @@ it: a runner of a public repository could be made to run a stranger's pull reque
 - **Anything pushed to `main` goes live** once CI passes, a direct push included.
 - **Several merges close together** become one deploy: only the tip counts.
 - **Each deploy restarts the bot.** The bot does not wait for answers in progress, so they are lost.
-- **`.hold`** in the checkout stops automatic deploys. `systemctl disable --now
+- **`.hold`** in the checkout pauses automatic deploys. `systemctl disable --now
   dcb-auto-deploy.timer` turns them off for good; `dcb-deploy <commit>` by hand keeps working.
 - **Files under `deploy/orbstack/`** are not installed by a deploy: see "Update the machine".
 
 `dcb-deploy` keeps the last good version: its commit in `$DCB_STATEDIR/deployed`, its images under
-the tag `:last-good`. When the build, `dcb-up` or the health check fails, it resets the checkout to
-that commit, retags the images and starts the stack through `dcb-up` again. Volumes and state files
-are not rolled back, so a commit that changes a stored format has to stay readable by the previous
-version. A network outage that starts during a deploy counts as a failure too.
+the tag `:dcb-good-<commit>`. When the build, `dcb-up` or the health check fails, it resets the
+checkout to that commit, retags the images, removes containers and networks that only the failed
+version had, and starts the stack through `dcb-up` again. Volumes and state files are not rolled
+back, so a commit that changes a stored format has to stay readable by the previous version. A
+network outage that starts during a deploy counts as a failure too.
 
-The failed commit is written to `$DCB_STATEDIR/deploy-failed` with the reason. It is not deployed
-automatically again; push a fix, or run `dcb-deploy <commit>` once the cause is gone. The Mac's
-`dcb-wake.sh` mails the line once through `DCB_WAKE_NOTIFY` (at most `DCB_WAKE_MAX_PER_DAY` such
-mails a day) and does not wake Claude for it. A deploy cut off by a reboot is repeated once. When
-that one is cut off too, the commit counts as failed, without a rollback.
+`$DCB_STATEDIR/deploying` exists while a deploy runs. When a reboot or a kill cuts one off, the file
+stays: the next `dcb-up` (at the latest 5 minutes later) starts nothing from the half-finished state
+and calls `dcb-deploy --recover`, which rolls back in the same way.
+
+A failed or cut-off commit is written to `$DCB_STATEDIR/deploy-failed` and is not deployed
+automatically again; push a fix, or run `dcb-deploy <commit>` once the cause is gone. What happened
+goes into `$DCB_STATEDIR/deploy-failures` (the last 20), which a later good deploy leaves alone. The
+Mac's `dcb-wake.sh` mails the last five lines through `DCB_WAKE_NOTIFY` whenever there is a new one
+(at most `DCB_WAKE_MAX_PER_DAY` such mails a day) and does not wake Claude for it. After `ROLLBACK
+... FAILED` the stack is not started; `dcb-up` tries the rollback again on every run.
 
 ### Wake requests
 
@@ -257,7 +263,7 @@ take effect at their next run. Change `daemon.json` only deliberately: it needs
 `systemctl restart docker`, which stops every container. Use `systemctl reload dcb-firewall` to
 re-apply rules; `restart` would restart Docker too.
 
-Adding automatic deploys to an existing machine: install `dcb-deploy`, `dcb-auto-deploy` and the
+Adding automatic deploys to an existing machine: install the `dcb-*` scripts and the
 two `dcb-auto-deploy` units, and `mac/dcb-wake.sh` on the Mac. Then deploy the tip of `main` once by
 hand, which records the last good version, and enable the timer:
 

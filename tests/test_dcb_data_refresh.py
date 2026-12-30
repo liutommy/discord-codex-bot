@@ -67,6 +67,7 @@ def _run(
     (tmp_path / "compose.json").write_text(json.dumps(config or CONFIG))
     (tmp_path / "dcb").write_text(
         f"DCB_REPO={repo}\nDCB_PROJECT=proj\nDCB_LOGDIR={logs}\n"
+        f"DCB_STATEDIR={tmp_path / 'state'}\n"
         f"DCB_SBIN={tmp_path / 'sbin'}\nDCB_LOCK_FILE={tmp_path / 'lock'}\n"
     )
     calls = tmp_path / "calls"
@@ -94,6 +95,13 @@ def test_it_runs_the_refresh_service_behind_the_firewall_and_the_probe(tmp_path)
     assert calls.index("firewall") < calls.index("probe proj_default") < calls.index(run), calls
     assert not [c for c in calls if " build" in c or " restart" in c or " up " in c], calls
     assert log.splitlines()[-1].endswith("data-refresh: changed"), log
+
+
+def test_after_a_deploy_that_was_cut_off_it_does_nothing(tmp_path) -> None:
+    (tmp_path / "state").mkdir()
+    (tmp_path / "state" / "deploying").write_text("abc\n")
+    rc, calls, log = _run(tmp_path)
+    assert (rc, calls) == (1, []) and "unfinished deploy; skip" in log, log
 
 
 def test_under_hold_it_does_nothing(tmp_path) -> None:

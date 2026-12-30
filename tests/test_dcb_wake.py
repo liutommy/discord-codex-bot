@@ -25,7 +25,7 @@ STUBS = {
         'case "$*" in\n'
         '  *wake-request*) [ -n "$ORB_FAIL" ] && exit 1; [ -n "$ORB_STALE" ] && exit 3\n'
         '    [ -f "$REQUEST" ] && cat "$REQUEST"; exit 0 ;;\n'
-        '  *deploy-failed*) [ -f "$DEPLOY_FAILED" ] && cat "$DEPLOY_FAILED"; exit 0 ;;\n'
+        '  *deploy-failures*) [ -f "$DEPLOY_FAILED" ] && cat "$DEPLOY_FAILED"; exit 0 ;;\n'
         '  *) echo "${EVIDENCE:-evidence line}" ;;\n'
         "esac\n"
     ),
@@ -104,7 +104,8 @@ READ = (
     "sh /var/lib/dcb/wake-request"
 )
 READ_DEPLOY = (
-    'orb -m dcb -u root sh -c test ! -e "$1" || head -c 1000 -- "$1" sh /var/lib/dcb/deploy-failed'
+    'orb -m dcb -u root sh -c test ! -e "$1" || tail -n 5 -- "$1" | head -c 4096 '
+    "sh /var/lib/dcb/deploy-failures"
 )
 
 
