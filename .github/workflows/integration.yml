@@ -61,6 +61,17 @@ jobs:
       - if: steps.secrets.outputs.ready == 'true'
         run: uv run pytest integration -p no:cacheprovider --tb=short
         env:
+          DISCORD_LIVE_REPORT: ${{ runner.temp }}/discord-live-report.txt
           # Short tracebacks never print a frame's arguments (the token is one of them somewhere);
           # with the secrets set, a skip would hide a broken setup.
           REQUIRE_DISCORD_LIVE: "1"
+      # The preflight and cleanup results, in the log and on the run's summary page.
+      - if: always() && steps.secrets.outputs.ready == 'true'
+        run: |
+          report="$RUNNER_TEMP/discord-live-report.txt"
+          if [ -f "$report" ]; then
+            cat "$report"
+            cat "$report" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No live report: the run stopped before the Bot started."
+          fi
