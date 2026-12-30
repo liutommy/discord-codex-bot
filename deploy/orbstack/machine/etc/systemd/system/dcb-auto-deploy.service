@@ -1,0 +1,10 @@
+[Unit]
+Description=dcb: deploy the tip of main once its CI has passed
+Requisite=docker.service
+After=docker.service network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/dcb-auto-deploy
+TimeoutStartSec=60min

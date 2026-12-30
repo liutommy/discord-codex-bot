@@ -9,6 +9,7 @@
 #
 # Every run, .hold or not: apply + verify the firewall; failure stops a running stack.
 # Then, without .hold:
+#   a deploy that was cut off is rolled back by dcb-deploy --recover, and nothing else is started
 #   compose config must parse and give every service restart "no"   (else stop, no up)
 #   every compose network must be non-external with driver bridge (or unset): macvlan/ipvlan/external
 #     networks bypass DOCKER-USER                                    (else stop, no up)
@@ -44,7 +45,8 @@ mode=${1:-}
 gave_up="$DCB_STATEDIR/bot-giving-up"
 
 # dcb-deploy holds the lock itself and passes its fd 9 down with DCB_LOCK_HELD=1.
-if [ "${DCB_LOCK_HELD:-0}" = 1 ] && flock -n 9 2>/dev/null; then :; else
+if [ "${DCB_LOCK_HELD:-0}" = 1 ] && flock -n 9 2>/dev/null; then in_deploy=1; else
+    in_deploy=0
     exec 9>"$lock"
     flock -n 9 || { log "another dcb-up holds the lock; skip"; exit 0; }
 fi
@@ -53,6 +55,12 @@ if ! fw=$("$sbin/dcb-firewall" 2>&1); then
     log "firewall FAILED: $(echo "$fw" | tail -1)"; stop_stack "firewall failed"; exit 1
 fi
 held && { rm -f "$since_file"; exit 0; }   # operator keeps the stack down on purpose; firewall still enforced above
+if [ $in_deploy = 0 ] && [ -e "$DCB_STATEDIR/deploying" ]; then
+    # The lock is free, so that deploy was cut off (reboot, kill): the checkout and the images may be
+    # half of an unchecked version. dcb-deploy goes back to the last good one and starts it.
+    log "unfinished deploy found -> dcb-deploy --recover"
+    DCB_LOCK_HELD=1 "$sbin/dcb-deploy" --recover 9>&9; exit $?
+fi
 if [ -e "$gave_up" ] && [ "$mode" != --manual ]; then
     log "dcb-guard gave up on the bot ($(head -1 "$gave_up")); not starting -- dcb-up --manual or rm $gave_up"
     exit 0

@@ -12,7 +12,8 @@
 #   - every network any service joins must already exist (dcb-up's compose up --no-start creates the
 #     project's networks) and dcb-probe must exit 0 from all of them; 1 (leak) and 2
 #     (inconclusive) both skip the run
-# Skipped entirely while $DCB_REPO/.hold exists.
+# Skipped entirely while $DCB_REPO/.hold exists, and (exit 1) after a deploy that was cut off until
+# dcb-up has rolled it back.
 # Exit 0 = refreshed (the last line logged says changed or unchanged; any other summary is a failure) or skipped for .hold;
 # 1 = a gate failed or the run failed. Log: $DCB_LOGDIR/data-refresh.log
 set -uo pipefail
@@ -30,6 +31,8 @@ svc=data-refresh
 held && { log ".hold present; skip"; exit 0; }
 exec 9>"$lock"
 flock -w 600 9 || { log "dcb-up lock busy for 10 min; skip"; exit 1; }
+# The lock is free, so that deploy was cut off: the image may be an unchecked one until dcb-up has rolled back.
+[ -e "$DCB_STATEDIR/deploying" ] && { log "unfinished deploy; skip"; exit 1; }
 fw=$("$sbin/dcb-firewall" 2>&1) || { log "firewall FAILED; skip: $(echo "$fw" | tail -1)"; exit 1; }
 
 cd "$DCB_REPO" || { log "repo $DCB_REPO missing; skip"; exit 1; }
