@@ -31,7 +31,7 @@ COMPOSE = {
 STUBS = {
     "runuser": 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"\n',
     "flock": '[ -n "$LOCK_BUSY" ] && exit 1; exit 0\n',
-    "timeout": 'shift; exec "$@"\n',
+    "timeout": 'shift; case "$*" in $HANGS) exit 124 ;; esac; exec "$@"\n',
     "docker": (
         'echo "docker $*" >> "$W/calls"\n'
         'case "$*" in\n'
@@ -49,6 +49,9 @@ STUBS = {
         '    case "$3" in $TAG_FAIL) exit 1 ;; esac; cp "$W/images/$2" "$W/images/$3" ;;\n'
         '  "images "*) ls "$W/images" ;;\n'
         '  "rmi "*) rm "$W/images/$2" ;;\n'
+        '  "buildx prune "*) cp "$W/state/deployed" "$W/pruned_at"\n'
+        '    if { true >&9; } 2>/dev/null; then touch "$W/prune_has_the_lock"; fi\n'
+        '    if [ -n "$PRUNE_FAIL" ]; then echo "prune: no daemon"; echo help; exit 1; fi ;;\n'
         '  "ps -aq --filter network=net-new") echo c-bot ;;\n'
         '  "ps -a "*) for c in $(ls "$W/containers"); do\n'
         '    if [ $c = bot ]; then echo "bot $(cat "$W/running")"\n'
@@ -216,6 +219,39 @@ def test_a_good_commit_goes_live_and_becomes_the_last_good_one(machine) -> None:
     assert not [c for c in machine.calls if c.startswith("docker tag searxng")]
     # Only the newest good version keeps its tags.
     assert not (machine.tmp / "images" / f"bot:dcb-good-{machine.old[:12]}").exists()
+
+
+@pytest.mark.parametrize("setting, size", [("", "10GB"), ("DCB_BUILD_CACHE_MAX=7GB\n", "7GB")])
+def test_a_good_deploy_trims_the_build_cache_to_a_size(machine, setting, size) -> None:
+    with (machine.tmp / "dcb").open("a") as config:
+        config.write(setting)
+    new = machine.commit("new")
+    assert machine.deploy(new) == 0, machine.out
+    prunes = [c for c in machine.calls if c.startswith("docker buildx prune")]
+    assert prunes == [f"docker buildx prune --builder default -f --max-used-space {size}"]
+    assert machine.read("pruned_at") == new  # the deploy was recorded before
+    assert not (machine.tmp / "prune_has_the_lock").exists()
+    assert "WARN" not in machine.out
+
+
+@pytest.mark.parametrize(
+    "env, why",
+    [
+        ({"PRUNE_FAIL": "1"}, "(rc 1): prune: no daemon"),
+        ({"HANGS": "docker buildx prune *"}, "(rc 124): "),
+    ],
+)
+def test_a_build_cache_that_cannot_be_trimmed_does_not_fail_the_deploy(machine, env, why) -> None:
+    new = machine.commit("new")
+    assert machine.deploy(new, **env) == 0, machine.out
+    machine.assert_live(new)
+    assert f"WARN cannot trim the build cache to 10GB {why}" in machine.out
+    assert machine.failures == [] and not (machine.state / "deploy-failed").exists()
+
+
+def test_a_failed_deploy_leaves_the_build_cache_alone(machine) -> None:
+    assert machine.deploy(machine.commit("new"), BUILD_FAIL="1") == 1
+    assert not [c for c in machine.calls if c.startswith("docker buildx prune")]
 
 
 @pytest.mark.parametrize("state", ["true unhealthy", "true starting", "false unhealthy"])
