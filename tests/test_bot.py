@@ -496,14 +496,26 @@ OTHER = 333333333333333333
         f"看 https://a.example/x?utm_source=mail <:nitro:{OTHER}>",
         "看 https://a.example/x?utm_source=mail " + "字" * 1980,
     ],
-    ids=["member", "role", "code", "glued", "glued-only", "glued-twice", "bold", "foreign-emoji", "long"],
+    ids=[
+        "member",
+        "role",
+        "code",
+        "glued",
+        "glued-only",
+        "glued-twice",
+        "bold",
+        "foreign-emoji",
+        "long",
+    ],
 )
 async def test_a_message_the_repost_would_change_stays(client, content) -> None:
     channel = _FakeChannel(manage_messages=True)
     message = _fake_message(content, channel)
     await client._linkclean(message)
     assert message.deleted == 0
-    assert channel.sent == ["https://a.example/x?q=好" if "q=好" in content else "https://a.example/x"]
+    assert channel.sent == [
+        "https://a.example/x?q=好" if "q=好" in content else "https://a.example/x"
+    ]
 
 
 async def test_a_message_that_pinged_everyone_stays(client) -> None:
