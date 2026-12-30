@@ -141,10 +141,10 @@ write_atomic() {  # write_atomic <file> <value>: temp file + mv, so a reader nev
     printf '%s\n' "$2" > "$tmp" 2>/dev/null && mv -f "$tmp" "$1" 2>/dev/null || { rm -f "$tmp"; return 1; }
 }
 
-deploy_notice() {  # mail a failed deploy ($DCB_STATEDIR/deploy-failed) once; wakes nobody
+deploy_notice() {  # mail the last failed deploys once whenever $DCB_STATEDIR/deploy-failures has a new line; wakes nobody
     local rec sent
     rec=$(run_limited 60 orb -m "$DCB_WAKE_MACHINE" -u root \
-        sh -c 'test ! -e "$1" || head -c 1000 -- "$1"' sh "$DCB_WAKE_STATEDIR/deploy-failed" 2>/dev/null | tr -d '\000') || return 0
+        sh -c 'test ! -e "$1" || tail -n 5 -- "$1" | head -c 4096' sh "$DCB_WAKE_STATEDIR/deploy-failures" 2>/dev/null | tr -d '\000') || return 0
     [ -n "$rec" ] || return 0
     [ "$rec" = "$(cat "$STATE/deploy-mailed" 2>/dev/null)" ] && return 0
     if ! sent=$(read_num "$STATE/deploy-mails-$day") || [ "$sent" -ge "$DCB_WAKE_MAX_PER_DAY" ]; then
@@ -152,7 +152,7 @@ deploy_notice() {  # mail a failed deploy ($DCB_STATEDIR/deploy-failed) once; wa
     fi
     # Counted before the mail, marked as mailed after it: a mail that fails is tried again, within the cap.
     write_atomic "$STATE/deploy-mails-$day" $(( sent + 1 )) || { log "ERROR cannot count the deploy mail in $STATE; not mailed"; return 0; }
-    if send_mail "[dcb-deploy] $day deploy failed" "$(printf 'A deploy on the machine "%s" failed. It is not tried again until main has a new commit.\n\n%s\n\nLog: /var/log/dcb/dcb-deploy.log on the machine.' "$DCB_WAKE_MACHINE" "$rec" | redact)"; then
+    if send_mail "[dcb-deploy] $day deploy failed" "$(printf 'A deploy on the machine "%s" failed; the failed commit is not deployed again by itself. Last failures, newest at the end:\n\n%s\n\nLog: /var/log/dcb/dcb-deploy.log on the machine.' "$DCB_WAKE_MACHINE" "$rec" | redact)"; then
         write_atomic "$STATE/deploy-mailed" "$rec" || log "WARN cannot record the deploy mail"
         log "failed deploy mailed"
     else

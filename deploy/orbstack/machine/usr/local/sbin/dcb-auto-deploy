@@ -3,7 +3,8 @@
 #   - .hold present, or the tip is already deployed ($DCB_STATEDIR/deployed): nothing to do
 #   - the tip's last deploy failed ($DCB_STATEDIR/deploy-failed): not tried again; push a fix, or
 #     run dcb-deploy <commit> by hand
-#   - a deploy of the tip was cut off twice (reboot, kill): recorded as failed, not tried again
+#   - a deploy is running or was cut off ($DCB_STATEDIR/deploying): left to it, or to dcb-up, which rolls
+#     back a cut-off one
 #   - every GitHub Actions check run named DCB_DEPLOY_CHECK on that commit must be a success; none,
 #     a running or a failed one, or an API error means no deploy, and the next run asks again
 # Only the tip counts, so merges that land close together become one deploy. The repository is
@@ -23,19 +24,12 @@ say() {  # log a state once, not every 2 min
 as_owner() { runuser -u "$DCB_USER" -- env HOME="/home/$DCB_USER" "$@"; }
 
 [ -e "$DCB_REPO/.hold" ] && exit 0
+[ -e "$DCB_STATEDIR/deploying" ] && exit 0
 tip=$(as_owner timeout 60 git -C "$DCB_REPO" ls-remote origin refs/heads/main 2>/dev/null | cut -f1)
 [[ $tip =~ ^[0-9a-f]{40}$ ]] || { say "cannot read origin/main"; exit 0; }
 [ "$tip" = "$(cat "$DCB_STATEDIR/deployed" 2>/dev/null)" ] && exit 0
-if [ "$tip" = "$(cut -d' ' -f1 "$DCB_STATEDIR/deploy-failed" 2>/dev/null)" ]; then
+if [ "$tip" = "$(cat "$DCB_STATEDIR/deploy-failed" 2>/dev/null)" ]; then
     say "${tip:0:12} failed to deploy; waiting for a new commit (or dcb-deploy by hand)"; exit 0
-fi
-read -r a_sha a_n 2>/dev/null < "$DCB_STATEDIR/deploy-attempts" || { a_sha=""; a_n=0; }
-if [ "$a_sha" = "$tip" ] && [ "$a_n" -ge 2 ]; then
-    # Taken under the dcb-up lock: a deploy that still runs has not been cut off.
-    exec 9>"${DCB_LOCK_FILE:-/run/dcb-up.lock}"
-    flock -n 9 || exit 0
-    echo "$tip $(date '+%F %T') cut off $a_n times before it finished; not rolled back" > "$DCB_STATEDIR/deploy-failed"
-    say "${tip:0:12} was cut off $a_n times; not trying again"; exit 0
 fi
 
 url=$(as_owner git -C "$DCB_REPO" config --get remote.origin.url)

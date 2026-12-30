@@ -6,11 +6,14 @@
 #   3. ff-only merge, docker compose build as the repo owner
 #   4. dcb-up --manual: firewall, every-network probe, up -d (recreates what changed)
 #   5. bot healthy + `admin bot status` reports the bot connected
-#   6. remember the commit ($DCB_STATEDIR/deployed) and tag the built images :last-good
+#   6. tag the built images :dcb-good-<commit>, then remember the commit ($DCB_STATEDIR/deployed)
 # When 3-5 fail, the checkout and the images go back to the last good commit, the stack is started
-# from them through dcb-up, and $DCB_STATEDIR/deploy-failed gets one line: "<commit> <time> <reason>".
-# dcb-auto-deploy does not try that commit again and the Mac's dcb-wake.sh mails the line; the next
-# successful deploy removes it. Volumes and state files are not rolled back.
+# from them through dcb-up, the commit goes into $DCB_STATEDIR/deploy-failed (dcb-auto-deploy does not
+# try it again) and one line into $DCB_STATEDIR/deploy-failures, which the Mac's dcb-wake.sh mails.
+# Volumes and state files are not rolled back.
+# $DCB_STATEDIR/deploying exists from the merge until the outcome is recorded. A dcb-up that finds it
+# without a running deploy (reboot, kill) starts nothing and calls  dcb-deploy --recover , which rolls
+# back the same way.
 # Prints the commit, which services were recreated and the health result. With .hold present the
 # image is built but nothing is started (dcb-up honours .hold), and the commit is not marked good.
 # Exit: 0 deployed, 1 failed, 2 usage, 3 nothing changed and the same call may work later.
@@ -21,9 +24,10 @@ sbin=${DCB_SBIN:-/usr/local/sbin}
 lock=${DCB_LOCK_FILE:-/run/dcb-up.lock}
 poll=${DCB_DEPLOY_POLL:-3}
 mkdir -p "$DCB_LOGDIR" "$DCB_STATEDIR"
-deployed="$DCB_STATEDIR/deployed"         # the last good commit; its images carry the tag :last-good
-failed="$DCB_STATEDIR/deploy-failed"
-attempts="$DCB_STATEDIR/deploy-attempts"  # "<commit> <n>": starts without an outcome (reboot, kill)
+deployed="$DCB_STATEDIR/deployed"        # the last good commit; its images carry :dcb-good-<commit>
+failed="$DCB_STATEDIR/deploy-failed"     # the last commit that failed
+failures="$DCB_STATEDIR/deploy-failures" # "<date> <time> <commit> <what happened>", the last 20
+deploying="$DCB_STATEDIR/deploying"      # the commit being deployed
 log() { echo "$(date '+%F %T') dcb-deploy: $*" | tee -a "$DCB_LOGDIR/dcb-deploy.log"; }
 later() { log "nothing changed: $*"; exit 3; }
 as_owner() { runuser -u "$DCB_USER" -- env HOME="/home/$DCB_USER" "$@" 9>&-; }
@@ -37,13 +41,34 @@ built_images() {  # image names the checked-out compose file builds; fails when 
     compose config --format json 2>/dev/null \
         | jq -er '[.services[] | select(.build != null) | .image // empty] | unique | if . == [] then empty else .[] end'
 }
+good_tag() { echo "dcb-good-${1:0:12}"; }
 retag() {  # retag <from tag> <to tag>: every built image
     local imgs i
     imgs=$(built_images) || return 1
     for i in $imgs; do docker tag "${i%:*}:$1" "${i%:*}:$2" || return 1; done
 }
+remove_leftovers() {  # containers and networks of the project that the checked-out compose file does not have
+    local cfg name id
+    cfg=$(compose --profile '*' config --format json 2>/dev/null) || return 1
+    while read -r name id; do
+        [ -n "$id" ] || continue
+        echo "$cfg" | jq -e --arg n "$name" '.services | has($n)' >/dev/null && continue
+        log "removing the container of service $name, which is not in the compose file"
+        docker rm -f "$id" >/dev/null || return 1
+    done <<< "$(ids)"
+    while read -r name id; do
+        [ -n "$id" ] || continue
+        echo "$cfg" | jq -e --arg n "$name" '(.networks // {}) | has($n)' >/dev/null && continue
+        log "removing network $name, which is not in the compose file"
+        docker network rm "$id" >/dev/null || return 1
+    done <<< "$(docker network ls --filter "label=com.docker.compose.project=$DCB_PROJECT" \
+        --format '{{.Label "com.docker.compose.network"}} {{.ID}}')"
+}
 start_and_check() {  # start the stack from the checkout; sets $why when the bot is not healthy and connected
     local cid state rc n=0
+    if [ ! -e "$DCB_REPO/.hold" ]; then
+        remove_leftovers || { why="cannot remove containers or networks the compose file does not have"; return 1; }
+    fi
     DCB_LOCK_HELD=1 "$sbin/dcb-up" --manual 9>&9; rc=$?
     [ $rc -eq 0 ] || { why="dcb-up rc=$rc (see dcb-up.log)"; return 1; }
     [ -e "$DCB_REPO/.hold" ] && return 0
@@ -64,54 +89,82 @@ start_and_check() {  # start the stack from the checkout; sets $why when the bot
     done
     return 1
 }
-record_failure() {
-    write_atomic "$failed" "$want $(date '+%F %T') $(printf '%s' "$1" | tr '\n\t' '  ' | cut -c1-600)" \
-        || log "ERROR cannot write $failed"
+record_failure() {  # record_failure <what happened>; the same line twice in a row is kept once
+    local line
+    line="$want $(printf '%s' "$1" | tr '\n\t' '  ' | cut -c1-600)"
+    write_atomic "$failed" "$want" || log "ERROR cannot write $failed"
+    [ "$(tail -1 "$failures" 2>/dev/null | cut -d' ' -f3-)" = "$line" ] && return 0
+    { tail -19 "$failures" 2>/dev/null; echo "$(date '+%F %T') $line"; } > "$failures.tmp" \
+        && mv -f "$failures.tmp" "$failures" || log "ERROR cannot write $failures"
 }
-refuse() { log "FAILED: $*"; record_failure "nothing changed: $*"; exit 1; }   # needs a person
+refuse() { rm -f "$deploying"; log "FAILED: $*"; record_failure "nothing deployed: $*"; exit 1; }   # needs a person
 fail() {  # fail <reason>: back to the last good commit and images
     local reason=$1 good outcome
     good=$(cat "$deployed")
     log "FAILED ${want:0:12}: $reason; rolling back to ${good:0:12}"
-    if ! as_owner git reset -q --hard "$good"; then
-        outcome="ROLLBACK FAILED (git reset to ${good:0:12})"
-    elif ! retag last-good local; then
-        outcome="ROLLBACK FAILED (image tags of ${good:0:12})"
-    elif ! start_and_check; then
-        outcome="rolled back to ${good:0:12}, but it is not up: $why"
-    else
+    if ! as_owner git reset -q --hard "$good" || ! retag "$(good_tag "$good")" local; then
+        # $deploying stays: dcb-up starts nothing from this state and tries the rollback again.
+        outcome="ROLLBACK to ${good:0:12} FAILED"
+        log "$outcome"; record_failure "$outcome; reason: $reason"; exit 1
+    fi
+    if start_and_check; then
         outcome="rolled back to ${good:0:12}"
+    else
+        outcome="rolled back to ${good:0:12}, but it is not up: $why"
     fi
     log "$outcome"
     record_failure "$outcome; reason: $reason"
+    rm -f "$deploying"
     exit 1
 }
 
 want=${1:-}
-[[ $want =~ ^[0-9a-f]{7,40}$ ]] || { echo "usage: dcb-deploy <merge commit sha>" >&2; exit 2; }
+[[ $want =~ ^[0-9a-f]{7,40}$ || $want == --recover ]] || { echo "usage: dcb-deploy <merge commit sha> | --recover" >&2; exit 2; }
+conn="" why=""
 
-exec 9>"$lock"
-flock -w 300 9 || later "dcb-up lock busy for 5 min"
+# dcb-up holds the lock itself when it calls --recover and passes its fd 9 down with DCB_LOCK_HELD=1.
+if [ "${DCB_LOCK_HELD:-0}" = 1 ] && flock -n 9 2>/dev/null; then :; else
+    exec 9>"$lock"
+    flock -w 300 9 || later "dcb-up lock busy for 5 min"
+fi
 cd "$DCB_REPO" || later "repo $DCB_REPO missing"
+
+cut_off=$(cat "$deploying" 2>/dev/null)
+if [ -e "$deploying" ] && [ "$cut_off" = "$(cat "$deployed" 2>/dev/null)" ]; then
+    rm -f "$deploying"; cut_off=""   # it was already recorded as good
+fi
+if [ "$want" = --recover ]; then
+    [ -e "$deploying" ] || { log "no unfinished deploy"; exit 0; }
+    want=${cut_off:-unknown}
+    fail "the deploy was cut off before it finished (reboot or kill)"
+fi
 
 as_owner git fetch -q origin || later "git fetch failed"
 tip=$(as_owner git rev-parse origin/main) || later "cannot read origin/main"
 [[ $tip == "$want"* ]] || later "origin/main is $tip, not $want (it moved on, or the commit is not on main)"
 want=$tip
+if [ -e "$deploying" ]; then
+    # A deploy by hand before dcb-up has recovered: start from the last good state.
+    good=$(cat "$deployed")
+    as_owner git reset -q --hard "$good" && retag "$(good_tag "$good")" local \
+        || { log "FAILED: cannot restore ${good:0:12} after an unfinished deploy"; exit 1; }
+    rm -f "$deploying"
+fi
 # A tracked local change would survive the fast-forward and end up in the image: refuse it.
 dirty=$(as_owner git status --porcelain --untracked-files=no) || later "git status failed"
 [ -z "$dirty" ] || refuse "tracked local changes in $DCB_REPO: $(echo "$dirty" | head -3 | tr '\n' ' ')"
 before_head=$(as_owner git rev-parse HEAD) || later "cannot read HEAD"
 if [ ! -s "$deployed" ]; then
     # First run: what runs now is the version to go back to.
-    retag local last-good || refuse "cannot tag the current images :last-good"
+    retag local "$(good_tag "$before_head")" || refuse "cannot tag the current images"
     write_atomic "$deployed" "$before_head" || refuse "cannot write $deployed"
 fi
-read -r a_sha a_n 2>/dev/null < "$attempts" || { a_sha=""; a_n=0; }
-[ "$a_sha" = "$want" ] || a_n=0
-write_atomic "$attempts" "$want $(( a_n + 1 ))" || later "cannot write $attempts"
+write_atomic "$deploying" "$want" || later "cannot write $deploying"
 
-as_owner git merge -q --ff-only origin/main || { rm -f "$attempts"; refuse "git merge --ff-only origin/main"; }
+as_owner git merge -q --ff-only origin/main || refuse "git merge --ff-only origin/main"
+# ff-only also succeeds, and moves nothing, when HEAD is ahead of origin/main.
+head=$(as_owner git rev-parse HEAD)
+[ "$head" = "$want" ] || refuse "HEAD is $head after the merge: the checkout has commits that are not on main"
 log "repo ${before_head:0:12} -> ${want:0:12}"
 
 out=$(as_owner docker compose --project-directory "$DCB_REPO" -p "$DCB_PROJECT" build 2>&1) \
@@ -119,20 +172,19 @@ out=$(as_owner docker compose --project-directory "$DCB_REPO" -p "$DCB_PROJECT" 
 log "build ok"
 
 pre=$(ids)
-conn="" why=""
 start_and_check || fail "$why"
 recreated=$(join -a2 <(echo "$pre") <(ids) | awk 'NF == 2 || $2 != $3 {print $1}' | tr '\n' ' ')
 if [ -e "$DCB_REPO/.hold" ]; then
-    rm -f "$attempts"
+    rm -f "$deploying"
     log "built ${want:0:12}; .hold present, nothing started"; exit 0
 fi
-# Tags before the commit: an interruption in between only makes the next run repeat this deploy.
-if retag local last-good && write_atomic "$deployed" "$want"; then
-    rm -f "$failed" "$attempts"
-else
+# The images get a tag of their own commit, so the previous good set stays whole until $deployed changes.
+if ! retag local "$(good_tag "$want")" || ! write_atomic "$deployed" "$want"; then
     log "ERROR ${want:0:12} is up, but it could not be recorded as the last good version"
-    record_failure "it is up, but could not be recorded as the last good version"
-    exit 1
+    fail "it was healthy, but could not be recorded as the last good version"
 fi
+rm -f "$failed" "$deploying"
+docker images --format '{{.Repository}}:{{.Tag}}' 9>&- | grep ':dcb-good-' | grep -v ":$(good_tag "$want")\$" \
+    | while read -r i; do docker rmi "$i"; done >/dev/null 2>&1 9>&-   # tags of older good versions
 docker image prune -f >/dev/null 2>&1 9>&-   # untagged leftovers of earlier builds
 log "deployed ${want:0:12}; recreated: ${recreated:-none}; bot healthy; $conn"
