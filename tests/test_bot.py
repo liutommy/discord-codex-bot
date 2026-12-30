@@ -11,6 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 
+import aiohttp
 import discord
 import pytest
 
@@ -3897,6 +3898,22 @@ async def test_a_delete_press_survives_a_gone_message_and_failed_calls(
     [(kind, _, ephemeral)] = await _press_delete(fresh, components, USER, at=555)
     assert (kind, ephemeral) == ("refused", True)
     assert not [r for r in caplog.records if r.name == "discord.ui.view"]
+
+
+@pytest.mark.parametrize(
+    "dropped", [aiohttp.ServerDisconnectedError(), ConnectionResetError(), TimeoutError()], ids=repr
+)
+async def test_a_delete_press_survives_a_dropped_connection(
+    client, config, tmp_path, monkeypatch, dropped
+) -> None:
+    fresh = await _restarted(config, tmp_path, monkeypatch)
+    components = LinkDeleteView(USER).to_components()
+    done = [("defer",), ("delete", ALLOWED, 4242)]
+    assert await _press_delete(fresh, components, USER, delete_error=dropped) == [
+        *done,
+        ("followup", bot_module.LINK_DELETE_FAILED, True),
+    ]
+    assert await _press_delete(fresh, components, USER, defer_error=dropped) == done
 
 
 async def test_linkclean_command_checks_access_before_changing_state(client) -> None:
