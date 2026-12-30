@@ -49,9 +49,9 @@ STUBS = {
         '    case "$3" in $TAG_FAIL) exit 1 ;; esac; cp "$W/images/$2" "$W/images/$3" ;;\n'
         '  "images "*) ls "$W/images" ;;\n'
         '  "rmi "*) rm "$W/images/$2" ;;\n'
-        '  "builder prune "*) cp "$W/state/deployed" "$W/pruned_at"\n'
+        '  "buildx prune "*) cp "$W/state/deployed" "$W/pruned_at"\n'
         '    if { true >&9; } 2>/dev/null; then touch "$W/prune_has_the_lock"; fi\n'
-        '    if [ -n "$PRUNE_FAIL" ]; then echo "prune: no daemon"; exit 1; fi ;;\n'
+        '    if [ -n "$PRUNE_FAIL" ]; then echo "prune: no daemon"; echo help; exit 1; fi ;;\n'
         '  "ps -aq --filter network=net-new") echo c-bot ;;\n'
         '  "ps -a "*) for c in $(ls "$W/containers"); do\n'
         '    if [ $c = bot ]; then echo "bot $(cat "$W/running")"\n'
@@ -227,8 +227,8 @@ def test_a_good_deploy_trims_the_build_cache_to_a_size(machine, setting, size) -
         config.write(setting)
     new = machine.commit("new")
     assert machine.deploy(new) == 0, machine.out
-    prunes = [c for c in machine.calls if c.startswith("docker builder prune")]
-    assert prunes == [f"docker builder prune -f --max-used-space {size}"]
+    prunes = [c for c in machine.calls if c.startswith("docker buildx prune")]
+    assert prunes == [f"docker buildx prune --builder default -f --max-used-space {size}"]
     assert machine.read("pruned_at") == new  # the deploy was recorded before
     assert not (machine.tmp / "prune_has_the_lock").exists()
     assert "WARN" not in machine.out
@@ -238,7 +238,7 @@ def test_a_good_deploy_trims_the_build_cache_to_a_size(machine, setting, size) -
     "env, why",
     [
         ({"PRUNE_FAIL": "1"}, "(rc 1): prune: no daemon"),
-        ({"HANGS": "docker builder prune *"}, "(rc 124): "),
+        ({"HANGS": "docker buildx prune *"}, "(rc 124): "),
     ],
 )
 def test_a_build_cache_that_cannot_be_trimmed_does_not_fail_the_deploy(machine, env, why) -> None:
@@ -251,7 +251,7 @@ def test_a_build_cache_that_cannot_be_trimmed_does_not_fail_the_deploy(machine, 
 
 def test_a_failed_deploy_leaves_the_build_cache_alone(machine) -> None:
     assert machine.deploy(machine.commit("new"), BUILD_FAIL="1") == 1
-    assert not [c for c in machine.calls if c.startswith("docker builder prune")]
+    assert not [c for c in machine.calls if c.startswith("docker buildx prune")]
 
 
 @pytest.mark.parametrize("state", ["true unhealthy", "true starting", "false unhealthy"])
