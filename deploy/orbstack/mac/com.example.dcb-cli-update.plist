@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: replace com.example with your own reverse-DNS prefix (label and file name) and
+     __HOME__ with the absolute home directory; launchd expands neither ~ nor $HOME.
+     Every hour; the script does its work once per ISO week. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.dcb-cli-update</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>__HOME__/.local/bin/dcb-cli-update.py</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <!-- git, gh and orb must be on it. -->
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin</string>
+        <!-- The checkout of this repository on the Mac; only its remote and object store are used. -->
+        <key>DCB_CLI_REPO</key>
+        <string>__HOME__/discord-codex-bot</string>
+        <key>DCB_CLI_MACHINE</key>
+        <string>dcb</string>
+        <!-- Mail command, called with the subject as its last argument and the body on stdin.
+             Empty: results are only in the log. -->
+        <key>DCB_CLI_NOTIFY</key>
+        <string></string>
+    </dict>
+    <key>StartInterval</key>
+    <integer>3600</integer>
+    <key>ProcessType</key>
+    <string>Background</string>
+    <key>StandardOutPath</key>
+    <string>__HOME__/.local/state/dcb-cli-update/launchd.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/.local/state/dcb-cli-update/launchd.log</string>
+</dict>
+</plist>

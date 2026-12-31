@@ -1136,6 +1136,10 @@ python3 scripts/cli_versions.py          # prints "<name> <pinned> <newest>" for
 python3 scripts/cli_versions.py --write
 ```
 
+`deploy/orbstack/mac/dcb-cli-update.py` does this once a week, checks the new versions and opens a
+pull request. After a change by hand, `scripts/cli_check.py` does the same check for Codex and
+Antigravity inside a container of the new image.
+
 xAI publishes no checksums; the ones written for Grok are of the files as downloaded at that
 moment. After a Grok change also run the three `smoke-*` checks above. `CODEX_VERSION` in `.env`
 overrides the pinned Codex version. Then rebuild and re-run the tests and authentication check:

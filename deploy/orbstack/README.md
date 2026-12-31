@@ -37,6 +37,7 @@ Mac side.
 | `mac/com.example.dcb-image-relay.plist` | launchd template for the image service's relay instance (`dcb-llm-relay.py` with that config as its argument). |
 | `mac/com.example.local-llm.plist` | launchd template for the LLM server (`mlx_lm.server` on `127.0.0.1`). |
 | `mac/agentvm-deny.sh`, `mac/com.example.agentvm-deny.plist` | launchd every 2 minutes: copies the router's WAN address that `dcb-firewall` found into the `deny_file` of the members' virtual machines. |
+| `mac/dcb-cli-update.py`, `mac/com.example.dcb-cli-update.plist` | launchd every hour, work once a week: opens a pull request when Codex, Grok or Antigravity has a newer release (below). |
 
 The checkout also needs a host-local `compose.override.yaml` (gitignored) that sets
 `restart: "no"` on `bot`, `searxng` and `xsearch`; `dcb-up` refuses to start the stack
@@ -228,6 +229,29 @@ example config gives the instance 4 workers: two tasks at a time, and room for a
 
 The Bot's `.env` points at it: `AGENT_VM_URL=http://172.31.254.1:<DCB_AGENT_RELAY_PORT>`.
 
+### Weekly CLI updates
+
+`mac/dcb-cli-update.py` opens a pull request when an agent CLI has a newer release. It never merges
+one. In the first hourly run of an ISO week it
+
+1. runs `scripts/cli_versions.py --write` in a temporary worktree of `origin/main`,
+2. stops if a pull request for the same versions exists, open or closed (closing one refuses those
+   versions until the next release),
+3. builds the images that change inside the machine, under test tags, for the machine's architecture,
+4. checks each new CLI in a container with the live container's volumes and network, and
+5. pushes `build/cli-<name>-<version>` and opens the pull request with the results, as a draft unless
+   every check passed.
+
+Grok goes through the three `smoke-*` checks. Codex and Antigravity go through
+`scripts/cli_check.py`: the CLI must answer, continue its conversation and be unable to run a
+command. The checks spend a few turns of each account. That script uses the live login in place,
+because a copy that a check renewed would leave the bot with a login that no longer works. The Grok
+checks work on a copy, so they run only while the login is valid for another hour; otherwise the
+next hourly run tries again.
+
+The pull request shows only each check's verdict; the full output is in the log. A failed run is
+mailed and repeated the next day.
+
 ## Install on the machine
 
 Run as root inside the machine, from a checkout of this repository:
@@ -323,6 +347,23 @@ launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.$USER.dcb-wake.plist
 
 Update the script by installing it again; launchd uses it at the next run. After changing the
 plist, `launchctl bootout gui/$(id -u)/com.$USER.dcb-wake` and bootstrap it again.
+
+### Weekly CLI updates
+
+`git`, `gh` (logged in, allowed to push) and `orb` must be on the plist's `PATH`. Set
+`DCB_CLI_REPO` to the checkout on the Mac and `DCB_CLI_NOTIFY` to the mail command:
+
+```sh
+install -m 755 deploy/orbstack/mac/dcb-cli-update.py ~/.local/bin/dcb-cli-update.py
+mkdir -p ~/.local/state/dcb-cli-update
+sed -e "s#__HOME__#$HOME#g" -e "s#com\.example#com.$USER#g" \
+    deploy/orbstack/mac/com.example.dcb-cli-update.plist > ~/Library/LaunchAgents/com.$USER.dcb-cli-update.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.$USER.dcb-cli-update.plist
+tail ~/.local/state/dcb-cli-update/launchd.log
+```
+
+`dcb-cli-update.py --now` runs it at once, whatever it did this week. Update it by installing it
+again. A deploy does not.
 
 ### Local LLM server and relay
 
