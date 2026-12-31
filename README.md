@@ -1126,8 +1126,19 @@ Do not run `docker compose down -v` unless the ChatGPT login and all Bot memorie
 
 ## Updating
 
-Change `CODEX_VERSION` deliberately in `.env`, rebuild, then re-run the tests and authentication
-check:
+The images pin all three agent CLIs, so a rebuild never changes one: Codex and Antigravity in
+`Dockerfile`, Grok in `xsearch/Dockerfile`, the last two with a checksum per architecture. To see
+which have a newer release, and to write the new versions and checksums into every place that
+names them:
+
+```bash
+python3 scripts/cli_versions.py          # prints "<name> <pinned> <newest>" for each outdated CLI
+python3 scripts/cli_versions.py --write
+```
+
+xAI publishes no checksums; the ones written for Grok are of the files as downloaded at that
+moment. After a Grok change also run the three `smoke-*` checks above. `CODEX_VERSION` in `.env`
+overrides the pinned Codex version. Then rebuild and re-run the tests and authentication check:
 
 ```bash
 UV_CACHE_DIR=.uv-cache uv sync
