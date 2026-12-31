@@ -147,7 +147,7 @@ from .memory import (
     extract_memory_tags,
     extract_read_requests,
 )
-from .openrouter import ROUTERS, Catalog, QueueBusy, run_router, trim_history
+from .openrouter import ROUTERS, Catalog, QueueBusy, offered, run_router, trim_history
 from .output import DISCORD_MESSAGE_LIMIT, format_reply, split_discord_message, tail, truncate
 from .queue import QueueFullError, SerialQueue
 from .reminders import (
@@ -1012,15 +1012,15 @@ class DiscordCodexClient(discord.Client):
                 callback=self.memory_command,
             )
         )
-        self.tree.add_command(
-            app_commands.Command(
-                name=f"{prefix}-model",
-                description=(
-                    "查看／選擇／清除你要用的模型（Codex、Antigravity、OpenRouter、OrcaRouter、地端模型）"
-                ),
-                callback=self.model_command,
-            )
+        model_command = app_commands.Command(
+            name=f"{prefix}-model",
+            description=f"查看／選擇／清除你要用的模型（{'、'.join(self._provider_names())}）",
+            callback=self.model_command,
         )
+        # The decorator's list is fixed at import; this Bot's menu leaves out routers that are
+        # switched off. discord.py has no public way to change a command's choices.
+        model_command._params["provider"].choices = self._provider_choices()
+        self.tree.add_command(model_command)
         self.tree.add_command(
             app_commands.Command(
                 name=f"{prefix}-style",
@@ -1801,6 +1801,7 @@ class DiscordCodexClient(discord.Client):
             emoji_reply=self.config.emoji_reply,  # read only with emoji on (_features)
             image=self.images.enabled,
             cards=cardscan.enabled(self.config),
+            sources=self._sources(),
         )
         docs = [d for d in (apis.render_doc(self.apis), cardscan.render_doc(self.config)) if d]
         return "\n".join([sheet, *docs])
@@ -1816,7 +1817,18 @@ class DiscordCodexClient(discord.Client):
             emoji_reply=self.config.emoji_reply,  # read only with emoji on (_features)
             image=self.images.enabled,
             cards=cardscan.enabled(self.config),
+            sources=self._sources(),
         )
+
+    def _provider_choices(self) -> list[app_commands.Choice[str]]:
+        """/model's provider menu: every backend but the routers switched off here."""
+        return [choice for choice in PROVIDER_CHOICES if offered(choice.value, self.config)]
+
+    def _provider_names(self) -> list[str]:
+        return [BACKEND_LABELS[source] for source in self._sources()]
+
+    def _sources(self) -> list[str]:
+        return [choice.value for choice in self._provider_choices()]
 
     def _image_order(self) -> str:
         """The routing table's image list as members read it ("Codex、Grok、Gemini 4 Hydrogen");
@@ -2798,10 +2810,16 @@ class DiscordCodexClient(discord.Client):
         return text
 
     def _own_model(self, guild_id: int | None, user_id: int) -> str:
-        """The member's own /model choice; "" for none, and for one agy no longer offers (it
-        would otherwise mean DEFAULT_MODEL in silence and keep them out of routing)."""
+        """The member's own /model choice; "" for none, and for one that is gone (`_gone`): it
+        would otherwise mean DEFAULT_MODEL in silence, or an error on every message, and keep
+        them out of routing. The stored value stays, so it counts again if its router returns."""
         own = self.memory.get_model(guild_id, user_id)
-        return "" if own and routing.retired(own) else own
+        return "" if own and self._gone(own) else own
+
+    def _gone(self, entry: str) -> bool:
+        """Whether a stored model can no longer answer: an agy family that agy dropped, or any
+        model of a router that is switched off."""
+        return routing.retired(entry) or not offered(routing.backend_of(entry), self.config)
 
     def _stored(self, guild_id: int | None, user_id: int) -> str:
         """The member's stored "<backend>:<model>|<effort>", or DEFAULT_MODEL when they have
@@ -2924,9 +2942,10 @@ class DiscordCodexClient(discord.Client):
             # as a wish conversation: one opened before wishes were routed, still marked one.
             current = None
         route = Route.from_dict(current["route"]) if current and not unrouted else None
-        if route is not None and routing.retired(route.entry):
-            # Its model is gone (agy dropped it): kept, it would quietly resolve to Codex for as
-            # long as nothing moved the conversation. Start over instead.
+        if route is not None and self._gone(route.entry):
+            # Its model is gone (agy dropped it, or its router was switched off): kept, it would
+            # quietly resolve to Codex, or fail on every message, for as long as nothing moved
+            # the conversation. Start over instead.
             LOGGER.info("Stored route %s is on a retired model; starting over", route.entry)
             current = route = None
         if current and route:
@@ -5368,6 +5387,13 @@ class DiscordCodexClient(discord.Client):
                 return None
         return chosen
 
+    def _router_off(self, provider: str | None, model: str | None) -> str:
+        """The label of the switched-off router that /model's options name (a typed
+        "<backend>:<model>" before the provider option); "" when they name none."""
+        named = (model or "").strip().split(":", 1)[0]
+        backend = named if named in ROUTER_BACKENDS else provider or ""
+        return "" if offered(backend, self.config) else BACKEND_LABELS[backend]
+
     async def _change_model(
         self,
         guild_id: int | None,
@@ -5380,7 +5406,9 @@ class DiscordCodexClient(discord.Client):
         ("", why) when nothing was saved: a model the menu does not offer, or a provider alone
         with no default model to take; the caller says how to pick one. The operator CLI
         (admin_members) calls this too, so both apply the same checks."""
-        stored = self.memory.get_model(guild_id, user_id)
+        if off := self._router_off(provider, model):
+            return "", f"這裡沒有開放{off}"
+        stored = self._own_model(guild_id, user_id)
         current = split_stored(stored)[0].split(":")[0]
         source = provider or current
         if model is not None:
@@ -5453,7 +5481,9 @@ class DiscordCodexClient(discord.Client):
             )
             if not value:
                 how = (
-                    "。請從清單裡選（打字可篩選）。"
+                    "，請換別的來源。"
+                    if self._router_off(provider.value if provider else None, model)
+                    else "。請從清單裡選（打字可篩選）。"
                     if model is not None
                     else "，請在 model 欄從清單選一個（打字可篩選）。"
                 )
@@ -5461,8 +5491,9 @@ class DiscordCodexClient(discord.Client):
                 return
             message = f"已設定：{self._describe(*split_stored(value))}"
         else:
-            current = stored or self.config.default_model
-            origin = "" if stored else "（預設）"
+            own = self._own_model(guild_id, user_id)
+            current = own or self.config.default_model
+            origin = "" if own else "（預設）"
             message = f"目前{origin}：{self._describe(*split_stored(current))}"
         await interaction.response.send_message(message, ephemeral=True)
 

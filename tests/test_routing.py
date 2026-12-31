@@ -1225,6 +1225,20 @@ async def test_a_member_on_a_retired_model_is_routed_again(client, backends, mon
     assert await client._route(KEY, None, GUILD, USER, "寫程式", [], False) is not None
 
 
+async def test_a_route_on_a_switched_off_router_starts_over(client, backends, monkeypatch) -> None:
+    """DEFAULT_MODEL may name a router, and a conversation keeps that entry as its route."""
+    client.config = replace(client.config, local_llm_url="http://h/v1", default_model="local:m")
+    assert not client._gone("local:m|high")
+    verdicts(monkeypatch, Verdict("timeout"), ok("code", 8))
+    first = await client._route(KEY, None, GUILD, USER, "第一句", [], False)
+    assert first.route.entry.startswith("local:m")
+    stored = {"thread_id": "lo-1", "route": first.route.as_dict()}
+    monkeypatch.setattr(client.threads, "continued", lambda *a: stored)
+    client.config = replace(client.config, local_llm_url="", default_model="")
+    plan = await client._route(KEY, None, GUILD, USER, "第二句", [], False)
+    assert not plan.route.entry.startswith("local:") and plan.resume == ""
+
+
 def _quota(argon_left: float, argon_reset_hours: float, third_party_left: float = 90.0):
     from datetime import UTC, datetime, timedelta
 

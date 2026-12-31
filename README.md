@@ -376,7 +376,10 @@ OpenAI-compatible server (llama.cpp `llama-server`, `mlx_lm.server`) on the Dock
 the same router core as the provider 地端模型 when `LOCAL_LLM_URL` is set to an address the
 container can reach (e.g. `http://<gateway>:<port>/v1`; `LOCAL_LLM_API_KEY` optional): every model its `/models`
 lists is offered, transcripts use the same `OPENROUTER_DIR` and budget, and a leading
-`<think>…</think>` block is dropped from the answer and from the streamed display. The shared `effort`
+`<think>…</think>` block is dropped from the answer and from the streamed display. A router whose
+setting is empty (`OPENROUTER_API_KEY`, `ORCAROUTER_API_KEY`, `LOCAL_LLM_URL`) is off: `/<prefix>-model`
+neither lists nor accepts it, the help leaves it out, and a member who had picked one of its models
+gets the default (or automatic choice) until it is on again; their stored choice is kept. The shared `effort`
 option is mapped onto what each family can run
 — agy bakes the effort into the model slug (Argon and Claude: low/medium/high; Hydrogen: low/medium/high/xhigh; gpt-oss
 fixed). `agy` runs headless

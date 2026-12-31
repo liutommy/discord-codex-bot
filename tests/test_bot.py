@@ -1969,6 +1969,113 @@ async def test_local_models_are_offered_only_with_a_url(client, monkeypatch) -> 
     assert result.text == "LO" and calls == [("local", "qwen3-8b", client.local)]
 
 
+ROUTER_SETTINGS = {
+    "openrouter": "openrouter_api_key",
+    "orcarouter": "orcarouter_api_key",
+    "local": "local_llm_url",
+}
+
+
+def _routers(config, *on: str):
+    """`config` with exactly the routers in `on` switched on."""
+    return replace(
+        config, **{field: "http://h/v1" if b in on else "" for b, field in ROUTER_SETTINGS.items()}
+    )
+
+
+@pytest.mark.parametrize("off", [*ROUTER_SETTINGS])
+async def test_a_switched_off_router_leaves_the_menu_and_the_help(client, off) -> None:
+    label = bot_module.BACKEND_LABELS[off]
+    on = [b for b in ROUTER_SETTINGS if b != off]
+    bot = DiscordCodexClient(_routers(client.config, *on))
+    try:
+        command = next(c for c in bot.tree.get_commands() if c.name.endswith("-model"))
+        menu = next(o for o in command.to_dict(bot.tree)["options"] if o["name"] == "provider")
+        assert [c["value"] for c in menu["choices"]] == ["grok", "codex", "agy", *on]
+        assert label not in command.description
+        section = bot.help_guide().split("provider（")[1].split("）")[0]
+        assert section.split("／") == [
+            bot_module.BACKEND_LABELS[b] for b in ("grok", "codex", "agy", *on)
+        ]
+    finally:
+        await bot.close()
+
+
+@pytest.mark.parametrize("on", [(), *((b,) for b in ROUTER_SETTINGS), tuple(ROUTER_SETTINGS)])
+async def test_the_help_names_a_router_only_while_it_is_on(client, on) -> None:
+    """The image service stays on: its queue text named the local model as well."""
+    bot = DiscordCodexClient(replace(_routers(client.config, *on), image_gen_url="http://h"))
+    try:
+        for text in (bot.help_sheet(), bot.help_guide()):
+            assert "用地端畫" in text
+            for router in ROUTER_SETTINGS:
+                assert (bot_module.BACKEND_LABELS[router] in text) is (router in on)
+            assert ("免費模型" in text) is ("openrouter" in on or "orcarouter" in on)
+            for placeholder in (
+                "providers",
+                "free",
+                "free_menu",
+                "free_note",
+                "local",
+                "image_queue",
+            ):
+                assert f"{{{placeholder}}}" not in text
+    finally:
+        await bot.close()
+
+
+@pytest.mark.parametrize("stored", ["local:m|high", "openrouter:x/y:free", "orcarouter:x/y-free"])
+async def test_a_member_on_a_switched_off_router_gets_the_default(
+    client, backends, monkeypatch, stored
+) -> None:
+    """Their stored model answered every message with "未設定" until they ran /model."""
+
+    async def run_router(*args, **kw):
+        raise AssertionError("the router is off")
+
+    monkeypatch.setattr(bot_module, "run_router", run_router)
+    codex, _ = backends
+    client.memory.set_model(GUILD, USER, stored)
+    client.config = _routers(client.config)
+    result = await client._answer("q", [], GUILD, USER)
+    assert result.via.backend == "codex" and len(codex.calls) == 1
+    assert client._own_model(GUILD, USER) == ""
+    # switched on again, the choice counts again: nothing was deleted
+    client.config = _routers(client.config, stored.split(":")[0])
+    assert client._own_model(GUILD, USER) == stored
+
+
+async def test_model_refuses_a_switched_off_router(client, monkeypatch) -> None:
+    async def free_models():
+        raise AssertionError("the catalog of a router that is off is not read")
+
+    monkeypatch.setattr(client.local, "free_models", free_models)
+    client.config = _routers(client.config)
+    client.memory.set_model(GUILD, USER, "local:m")
+    refused = ("", "這裡沒有開放地端模型")
+    assert await client._change_model(GUILD, USER, "local", None, None) == refused
+    assert await client._change_model(GUILD, USER, None, "local:m", None) == refused
+    assert await client._change_model(GUILD, USER, "codex", "local:m", None) == refused
+    assert client.memory.get_model(GUILD, USER) == "local:m"
+    replies: list[str] = []
+
+    async def send(text, **kwargs):
+        replies.append(text)
+
+    interaction = _interaction(USER, 999)
+    interaction.guild_id = GUILD
+    interaction.channel = _FakeChannel(True)
+    interaction.channel_id = interaction.channel.id
+    interaction.response = types.SimpleNamespace(send_message=send)
+    await client.model_command(interaction, provider=types.SimpleNamespace(value="local"))
+    await client.model_command(interaction)
+    assert replies[0] == "這裡沒有開放地端模型，請換別的來源。"
+    assert replies[1].startswith("目前（預設）：Codex")
+    # an effort alone applies to what answers now, not to the model that is off
+    value, why = await client._change_model(GUILD, USER, None, None, "high")
+    assert why == "" and value.startswith("codex:") and value.endswith("|high")
+
+
 async def test_status_text_reports_member_settings_and_system(client, monkeypatch) -> None:
     from discord_codex_bot.openrouter import Model
     from discord_codex_bot.threads import ThreadStore

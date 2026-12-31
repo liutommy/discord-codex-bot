@@ -7,7 +7,9 @@ how this file is kept honest as features land."""
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
+
+from .backends import BACKEND_LABELS, LOCAL, OPENROUTER, ORCAROUTER, ROUTER_LABELS
 
 # suffix -> (what it does, worked examples). "{p}" is the command prefix.
 COMMAND_GUIDE: dict[str, tuple[str, list[str]]] = {
@@ -30,9 +32,9 @@ COMMAND_GUIDE: dict[str, tuple[str, list[str]]] = {
         ["/{p}-status"],
     ),
     "-model": (
-        "選你要用的模型：provider（Grok／Codex／Antigravity／OpenRouter／OrcaRouter／地端模型）"
-        "→ model（打字會自動篩選；OpenRouter、OrcaRouter 只列免費模型）→ effort（這個模型的預設"
-        "強度）。只選 provider 就用它的預設模型（OpenRouter、OrcaRouter、地端模型要選 model）；"
+        "選你要用的模型：provider（{providers}）"
+        "→ model（打字會自動篩選{free_menu}）→ effort（這個模型的預設"
+        "強度）。只選 provider 就用它的預設模型（沒有預設模型的來源要選 model）；"
         "全部留空＝"
         "查看目前設定；clear 回到伺服器預設（{default}）。換模型後下一題會新開對話。"
         "Antigravity 的模型強度最高到 High（GPT-OSS 固定 Medium），"
@@ -214,7 +216,7 @@ COMMAND_GUIDE: dict[str, tuple[str, list[str]]] = {
         "一定要附「照這個角色」，一張約 10 分鐘；"
         "qwen-image-2.1-turbo 最能保留角色原樣，適合換背景，但姿勢通常不變，一張約 9 分鐘；"
         "anima（動漫風）會照指示改姿勢與場景，細節略有出入，一張約 10 分鐘。"
-        "地端模型和圖片共用一張顯卡、一條隊伍：一次跑一個，最多 3 個在等，滿了會請你稍後再試。"
+        "{image_queue}一次跑一個，最多 3 個在等，滿了會請你稍後再試。"
         "生成中會顯示前面還有幾個與進度，❌ 取消；圖做好會換掉「生成中」的訊息，"
         "超過 14 分鐘則另外貼在頻道。依伺服器設定，判定為成人內容的圖（或全部的圖）會以暴雷"
         "方式張貼，點開才看得到。"
@@ -273,10 +275,8 @@ FEATURES: list[str] = [
     "**貼影片連結**會看影片再回答：YouTube 直接看（長片也行），X、TikTok、Instagram、Bilibili、"
     "Reddit、Streamable 等會抓下來看；長片會先回「🎬 處理中」再改成正式答案。",
     "**模型來源**：Grok（會自己用 X 搜尋查貼文與帳號；看得到 PNG／JPEG 圖，"
-    "GIF／WebP 改由 Codex 回答）、Codex、Antigravity（Gemini／Claude）、"
-    "OpenRouter 與 OrcaRouter 的免費模型、伺服器自己跑的地端模型（有開才會列出；"
-    "和畫圖共用一張顯卡，要排隊時會顯示前面還有幾個，隊伍滿了請稍後再試）；"
-    "伺服器預設用 {default}。免費模型可能不穩或下架，回錯就換一個。",
+    "GIF／WebP 改由 Codex 回答）、Codex、Antigravity（Gemini／Claude）{free}{local}；"
+    "伺服器預設用 {default}。{free_note}",
     "**記憶**分個人與伺服器兩層，另有管理者維護的永久記憶；Bot 會在需要時自己查閱。"
     "每週還會從你最近幾段對話推測出「（推測）」開頭的個人記憶，從多位成員都提到的事整理出"
     "「（多人提及）」開頭的伺服器記憶；不對就用 `/{p}-forget` 刪掉。",
@@ -315,7 +315,7 @@ ROUTING_FEATURE = (
 # Shown only while IMAGE_GEN_URL is set (imagegen.py).
 IMAGE_FEATURE = (
     "**會畫圖**：跟 Bot 說「用地端畫…」（或講本機、模型名稱），它會交給地端圖片服務生成，做好後"
-    "貼在頻道；沒講地端時用 Bot 自己的畫圖能力。地端模型和圖片共用顯卡佇列，滿了會請你稍後再試。"
+    "貼在頻道；沒講地端時用 Bot 自己的畫圖能力。{image_queue}滿了會請你稍後再試。"
     "對話裡只能用文字描述；要附圖（改這張圖、照這個角色）、指定角色名稱、模型、比例、張數等選項"
     "請用 `/{p}-image`。"
 )
@@ -342,18 +342,25 @@ EMOJI_REPLY_FEATURE = (
 )
 
 
+# In the model-source line while LOCAL_LLM_URL is set.
+LOCAL_SOURCE = (
+    "、伺服器自己跑的地端模型（和畫圖共用一張顯卡，要排隊時會顯示前面還有幾個，隊伍滿了請稍後再試）"
+)
+
+
 def _features(
     image_order: str,
     emoji: bool = False,
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    sources: Collection[str] = (),
 ) -> list[str]:
     """The ability list; with routing on (`image_order` names the image list, from
     config/routing.json) it also explains automatic model choice, with emoji on how the
     server's own emoji are read, with `emoji_reply` too that answers use them, and with the
     image service (`image`) that the Bot draws, with the card service (`cards`) that it
-    recognises Yu-Gi-Oh cards in images."""
+    recognises Yu-Gi-Oh cards in images. `sources`: see _fill_sources."""
     features = list(FEATURES)
     if image_order:
         features.append(ROUTING_FEATURE.replace("{image}", image_order))
@@ -365,7 +372,33 @@ def _features(
         features.append(EMOJI_FEATURE)
         if emoji_reply:
             features.append(EMOJI_REPLY_FEATURE)
-    return features
+    return [_fill_sources(f, sources) for f in features]
+
+
+def _fill_sources(text: str, sources: Collection[str]) -> str:
+    """Fill in what depends on the model sources /model offers here (`sources`, backend names
+    in menu order), so that a router that is switched off is not described."""
+    free = [ROUTER_LABELS[router] for router in (OPENROUTER, ORCAROUTER) if router in sources]
+    local = LOCAL in sources
+    parts = {
+        "{providers}": "／".join(BACKEND_LABELS[source] for source in sources),
+        "{free_menu}": f"；{'、'.join(free)} 只列免費模型" if free else "",
+        "{free}": f"、{' 與 '.join(free)} 的免費模型" if free else "",
+        "{free_note}": "免費模型可能不穩或下架，回錯就換一個。" if free else "",
+        "{local}": LOCAL_SOURCE if local else "",
+        "{image_queue}": "地端模型和圖片共用一張顯卡、一條隊伍，" if local else "圖片要排隊，",
+    }
+    for placeholder, part in parts.items():
+        text = text.replace(placeholder, part)
+    return text
+
+
+def _names_missing_source(example: str, sources: Collection[str]) -> bool:
+    return any(
+        f"provider:{label}" in example
+        for router, label in ROUTER_LABELS.items()
+        if router not in sources
+    )
 
 
 def _fill(text: str, prefix: str, default: str) -> str:
@@ -381,22 +414,28 @@ def render_guide(
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    sources: Collection[str] = (),
 ) -> str:
     """The member-facing guide for /<prefix>-help, in registered-command order. `default`
-    is DEFAULT_MODEL as members read it; it is configuration, so never written in the text."""
+    is DEFAULT_MODEL as members read it and `sources` the backends /model offers; both are
+    configuration, so never written in the text."""
     p = prefix
     blocks = [f"**/{p} 指令說明**"]
     for name in registered:
         suffix = name.removeprefix(prefix)
         summary, examples = COMMAND_GUIDE[suffix]
-        lines = [f"**/{name}**", _fill(summary, p, default)]
-        lines += [f"　`{_fill(example, p, default)}`" for example in examples]
+        lines = [f"**/{name}**", _fill_sources(_fill(summary, p, default), sources)]
+        lines += [
+            f"　`{_fill(example, p, default)}`"
+            for example in examples
+            if not _names_missing_source(example, sources)
+        ]
         blocks.append("\n".join(lines))
     blocks.append(
         "**不用指令也能做的事**\n"
         + "\n".join(
             f"・{_fill(f, p, default)}"
-            for f in _features(image_order, emoji, emoji_reply, image, cards)
+            for f in _features(image_order, emoji, emoji_reply, image, cards, sources)
         )
     )
     return "\n\n".join(blocks)
@@ -411,6 +450,7 @@ def render_sheet(
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    sources: Collection[str] = (),
 ) -> str:
     """The compact sheet injected into the model's prompt: one line per command plus the
     feature list, Markdown stripped so it reads as facts rather than formatting."""
@@ -422,7 +462,7 @@ def render_sheet(
         "其他用法："
         + " ".join(
             _fill(f, prefix, default).replace("**", "")
-            for f in _features(image_order, emoji, emoji_reply, image, cards)
+            for f in _features(image_order, emoji, emoji_reply, image, cards, sources)
         )
     )
     return "\n".join(lines)
