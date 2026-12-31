@@ -36,6 +36,7 @@ MACOS = sys.platform == "darwin"
 REQUIRED = ["state", "secret_file", "vfkit", "net", "kernel", "initrd", "base"]
 DEFAULTS = {
     "deny_file": "",  # further addresses that the VMs may not reach, see net/
+    "copies": "",  # a folder on the volume of `state` for a daily copy of each disk; empty = none
     "port": 8099,
     "max_conns": 16,
     "max_vms": 2,
@@ -76,6 +77,8 @@ def load_config(path):
             )
         if name != "state" and not os.path.isfile(path):
             raise SystemExit(f"{name}: no file {path}")
+    if cfg.copies and not os.path.isabs(cfg.copies):
+        raise SystemExit("copies: only an absolute path is accepted")
     if (
         len(run_path(cfg, "9" * 20, "net")) > 90
     ):  # macOS allows 103 bytes, and vfkit adds a name of its own to it
@@ -132,6 +135,10 @@ def net_argv(cfg, ws):
 LSOF = "/usr/sbin/lsof" if MACOS else "/usr/bin/lsof"
 TOOL_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
 TOOL_S = 5
+# The copy shares its blocks with the original (APFS), so it is there at once and needs space only
+# for what changes later.
+COPY = ["/bin/cp", "-c"] if MACOS else ["/bin/cp", "--reflink=auto", "--sparse=always"]
+COPY_EVERY_S = 20 * 3600
 
 
 def run_tool(*argv):
@@ -378,6 +385,28 @@ class Manager:
     def _disk(self, ws):
         return f"{self.disks}/{ws}.img"
 
+    def _copy(self, ws):
+        return f"{self.cfg.copies}/{ws}.img"
+
+    def _copy_disk(self, vm):
+        """Needs mu and a disk that nobody has open. One copy for each workspace, a day old at most
+        when its VM is in use every day."""
+        copy = self._copy(vm.ws)
+        if not self.cfg.copies or not vm.ready or vm.why == "disk_broken":
+            return
+        with suppress(FileNotFoundError):
+            if time.time() - os.path.getmtime(copy) < COPY_EVERY_S:
+                return
+        os.makedirs(self.cfg.copies, mode=0o700, exist_ok=True)
+        run_tool(*COPY, vm.disk, copy + ".new")
+        try:
+            if os.path.getsize(copy + ".new") != os.path.getsize(vm.disk):
+                raise OSError("incomplete")
+            os.utime(copy + ".new")  # the time of the copy, not the one of the disk
+            os.replace(copy + ".new", copy)
+        except OSError as e:
+            self.log("no_copy", ws=vm.ws, detail=str(e))
+
     def _disk_files(self):
         return [
             f"{self.disks}/{name}"
@@ -442,6 +471,7 @@ class Manager:
             with self.mu:
                 if vm.disk.endswith(".new"):
                     os.unlink(vm.disk)
+                self._copy_disk(vm)
                 del self.vms[vm.ws]
                 self.ended[vm.ws] = vm.why
             self.log(
@@ -738,6 +768,9 @@ class Manager:
                     continue  # a newer request booted it again in between
                 with suppress(FileNotFoundError):
                     os.unlink(self._disk(ws))
+                if self.cfg.copies:
+                    with suppress(FileNotFoundError):
+                        os.unlink(self._copy(ws))
                 return
 
     def close(self):

@@ -304,6 +304,43 @@ def test_no_vm_without_its_network(vms, fake):
     assert one.vms == {}
 
 
+def test_a_copy_of_the_disk_is_kept_once_a_day(vms, home):
+    one, copy = vms(copies=str(home / "copies")), home / "copies" / f"{A}.img"
+    disk = home / "s" / "disks" / f"{A}.img"
+    one.start(A, "a", "true")
+    ended(one, A, "a")
+    assert not copy.exists()  # never of a disk that a VM may write to
+
+    def write(content):  # not at an end, where the manager wants zeros
+        disk.write_bytes(bytes(1000) + content.encode() + bytes((1 << 20) - 1003))
+
+    write("one")
+    one.stop(A)
+    assert copy.read_bytes() == disk.read_bytes()
+
+    def again(content):
+        one.start(A, content, "true")
+        write(content)
+        one.stop(A)
+        return copy.read_bytes()[1000:1003].decode()
+
+    assert again("two") == "one"
+    os.utime(copy, (0, 0))
+    assert again("six") == "six"
+    one.reset(A)
+    assert not copy.exists() and not list((home / "copies").iterdir())
+
+
+def test_a_broken_disk_does_not_replace_the_copy(vms, home, fake):
+    one, copy = vms(copies=str(home / "copies")), home / "copies" / f"{A}.img"
+    one.start(A, "a", "true")
+    one.stop(A)
+    os.utime(copy, (0, 0))
+    fake(guest="disk_broken")
+    assert refusal(one.start, A, "b", "true") == (500, "disk_broken")
+    assert copy.stat().st_mtime == 0
+
+
 def test_reset_deletes_the_disk(vms):
     one = vms()
     one.start(A, "a", "true")
