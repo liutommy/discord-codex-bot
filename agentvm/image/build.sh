@@ -8,6 +8,7 @@ export LC_ALL=C DEBIAN_FRONTEND=noninteractive; umask 022
 OUT=$(realpath -m "${1:?usage: image/build.sh OUT}"); HERE=$(cd "$(dirname "$0")/.." && pwd)
 MIRROR=http://ports.ubuntu.com/ubuntu-ports
 UV=0.14.0
+PLAYWRIGHT=1.66.1
 PACKAGES=(ca-certificates curl wget git openssh-client rsync iproute2 iputils-ping bind9-dnsutils netcat-openbsd
   procps psmisc lsof file less nano tree bc zip unzip xz-utils zstd bzip2 patch build-essential pkg-config
   python3 python3-venv python3-pip python3-dev python3-numpy python3-pil python3-pypdf
@@ -69,6 +70,10 @@ for file in "$uv" "$uv.sha256"; do
 done
 (cd "$B" && sha256sum -c "$uv.sha256")
 tar -xzf "$B/$uv" --strip-components=1 -C "$R/usr/local/bin"
+
+# ---- a browser. The headless shell alone, because the VM has no screen.
+chroot "$R" pip3 install -q --no-cache-dir --break-system-packages --root-user-action=ignore "playwright==$PLAYWRIGHT"
+chroot "$R" env PLAYWRIGHT_BROWSERS_PATH=/opt/browsers playwright install --with-deps --only-shell chromium >/dev/null
 
 # ---- what is ours
 install -m 755 "$HERE/guest/agent.py" "$R/usr/sbin/agent"

@@ -22,11 +22,11 @@ caller --HTTP, 127.0.0.1--> manager.py --vsock--> guest/agent.py, PID 1 of the V
 
 ## What a member gets
 
-- Root on Ubuntu 24.04 with Python 3.12, uv, numpy, Pillow, pypdf, ffmpeg, jq, git, a C compiler and
-  the usual command line tools. `apt`, `pip` and `uv` install more.
+- Root on Ubuntu 24.04 with Python 3.12, uv, numpy, Pillow, pypdf, ffmpeg, jq, git, a C compiler,
+  the usual command line tools, and Playwright with a headless Chromium. `apt`, `pip` and `uv` install more.
 - `/work`, where commands start. Files and installed packages stay until `reset`. After an update of
   the image the files stay and the installed packages are gone.
-- 2 GB of memory and 2 CPUs. The disk file grows up to 10 GB.
+- 3 GB of memory and 2 CPUs. The disk file grows up to 10 GB.
 - No time limit for a command and no limit on traffic.
 
 A VM ends after 5 minutes without a job and without requests, or 15 minutes after the last poll of a
@@ -101,9 +101,9 @@ calls.
 ```
 uv run pytest tests/test_agentvm.py
 cd agentvm/net && go test -race ./...
-python3 agentvm/tests/live.py --image DIR --net PROGRAM [--only basics,network,packages,two,ends,long]
+python3 agentvm/tests/live.py --image DIR --net PROGRAM [--only basics,network,packages,browser,two,ends,long]
 ```
 
-`live.py` needs the Mac and starts VMs with up to 4 GB of memory together.
+`live.py` needs the Mac and starts VMs with up to 6 GB of memory together.
 Run it after a change to `manager.py`, `guest/`, `net/` or `image/`. A change to `guest/agent.py`
 needs a new image first.

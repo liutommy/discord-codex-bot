@@ -41,7 +41,7 @@ DEFAULTS = {
     "max_vms": 2,
     "max_workspaces": 10,
     "disk_mb": 10240,
-    "mem_mb": 2048,
+    "mem_mb": 3072,
     "cpus": 2,
     "boot_s": 30,
     "file_s": 20,

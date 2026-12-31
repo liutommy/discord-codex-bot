@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # ruff: noqa: E501, UP031 (shell commands kept on one line)
 """Acceptance test on the Mac: a real manager, real VMs, the real internet. Up to
-4 GB of memory.
+6 GB of memory.
 
 live.py --image DIR --net PROGRAM [--only name,name]
 
@@ -310,8 +310,26 @@ def packages(rig):
     )
 
 
+def browser(rig):
+    page = """from playwright.sync_api import sync_playwright
+with sync_playwright() as p:
+    page = p.chromium.launch(args=["--no-sandbox"]).new_page()
+    page.goto("https://zh.wikipedia.org/wiki/Special:Search")
+    page.fill("input[type=search]", "台北101")
+    page.keyboard.press("Enter")
+    page.wait_for_url(lambda url: "Special:" not in url)
+    page.screenshot(path="page.png")
+    print(page.title())
+"""
+    rig.call("put", A, path="page.py", data=base64.b64encode(page.encode()).decode())
+    got = rig.run(A, "python3 page.py")
+    check("the browser fills in a form and follows it", "101" in got["output"], got)
+    code, shot = rig.call("get", A, path="page.png")
+    check("and takes a picture", code == 200 and len(shot["data"]) > 20_000, code)
+
+
 def two(rig):
-    fill = "python3 -c \"import time; b=bytearray(1500<<20); b[::4096]=b'x'*len(b[::4096]); print('full',flush=True); time.sleep(20)\""
+    fill = "python3 -c \"import time; b=bytearray(2400<<20); b[::4096]=b'x'*len(b[::4096]); print('full',flush=True); time.sleep(20)\""
     done = {}
     threads = [
         threading.Thread(target=lambda ws=ws: done.update({ws: rig.run(ws, fill)})) for ws in (A, B)
@@ -329,7 +347,7 @@ def two(rig):
     level = subprocess.run(
         ["sysctl", "-n", "kern.memorystatus_vm_pressure_level"], capture_output=True, text=True
     ).stdout.strip()
-    check("the Mac has no lack of memory with 1.5 GB in use in each", level == "1", level)
+    check("the Mac has no lack of memory with 2.4 GB in use in each", level == "1", level)
     for thread in threads:
         thread.join()
     check("both filled their memory", all(done[ws]["output"] == "full\n" for ws in (A, B)), done)
@@ -414,7 +432,7 @@ def long(rig):
 
 
 def main():
-    tests = {f.__name__: f for f in (basics, network, packages, two, ends, long)}
+    tests = {f.__name__: f for f in (basics, network, packages, browser, two, ends, long)}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--image", required=True)
     parser.add_argument("--net", required=True)

@@ -443,7 +443,7 @@ def test_the_vm_gets_no_folder_of_the_mac_and_one_network_card(config):
     kinds = [argv[i + 1].split(",")[0] for i, word in enumerate(argv) if word == "--device"]
     assert kinds == ["virtio-blk", "virtio-blk", "virtio-vsock", "virtio-net", "virtio-rng"]
     assert argv[argv.index("--device") + 1].endswith("base,readonly")
-    assert "mem_mb" not in " ".join(argv) and argv[argv.index("--memory") + 1] == "2048"
+    assert "mem_mb" not in " ".join(argv) and argv[argv.index("--memory") + 1] == "3072"
 
 
 def test_the_deny_file_reaches_the_network_program(config, home):

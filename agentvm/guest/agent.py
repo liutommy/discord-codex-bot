@@ -43,6 +43,7 @@ ENV = {
     "TERM": "dumb",
     "DEBIAN_FRONTEND": "noninteractive",
     "PIP_BREAK_SYSTEM_PACKAGES": "1",
+    "PLAYWRIGHT_BROWSERS_PATH": "/opt/browsers",
 }
 # $1 is the cgroup. It is entered before the chroot, so every process of the member is in it.
 ENTER = 'echo 0 > "$1/cgroup.procs" && shift && exec chroot "$@"'
