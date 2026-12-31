@@ -176,7 +176,7 @@ Guild-scoped slash commands normally appear quickly. Run:
 ```
 
 Every slash command is named from `COMMAND_PREFIX` (default `codex`): `/<prefix>`,
-`/<prefix>-status`, `-reset`, `-remember`, `-forget`, `-memory`, `-style`, `-track`, `-wish`, `-wishes`, `-image`. This README uses the
+`/<prefix>-status`, `-reset`, `-remember`, `-forget`, `-memory`, `-style`, `-track`, `-wish`, `-wishes`, `-image` (only with `IMAGE_GEN_URL` set). This README uses the
 default; set `COMMAND_PREFIX=my-bot` in `.env` and recreate to rename them all at once.
 
 ### Wishlist
@@ -798,7 +798,7 @@ Pictures come from a separate image service on the Docker host, reached through 
 path as the local model. Its HTTP contract is in [`docs/image-service.md`](docs/image-service.md).
 The service owns the model catalog, the prompt pipeline and the GPU queue. The Bot owns who may
 generate, how many, and delivery. With `IMAGE_GEN_URL` empty the feature is off: `/<prefix>-image`
-says so, and the model is not offered the tool.
+is not registered, the help leaves it out, and the model is not offered the tool.
 
 - `/<prefix>-image` takes a prompt and, optionally, a model (autocompleted from the catalog), an
   aspect, a count, a seed, a negative prompt, `enhance` (`local`, `cloud` or `off`: how the

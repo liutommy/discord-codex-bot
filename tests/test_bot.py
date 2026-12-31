@@ -53,11 +53,17 @@ class FakeAttachment:
     filename: str = "blob.bin"
 
 
-def test_registers_only_expected_slash_commands(config: Config, tmp_path) -> None:
+@pytest.mark.parametrize("image_url", ["", "http://h"])
+def test_registers_only_expected_slash_commands(config: Config, tmp_path, image_url) -> None:
     from dataclasses import replace
 
     client = DiscordCodexClient(
-        replace(config, command_prefix="inmu-king", codex_home=tmp_path / "codex")
+        replace(
+            config,
+            command_prefix="inmu-king",
+            codex_home=tmp_path / "codex",
+            image_gen_url=image_url,
+        )
     )
     assert {command.name for command in client.tree.get_commands()} == {
         "inmu-king",
@@ -79,8 +85,11 @@ def test_registers_only_expected_slash_commands(config: Config, tmp_path) -> Non
         "inmu-king-wishes",
         "inmu-king-linkclean",
         "inmu-king-embedfix",
-        "inmu-king-image",
+        *(["inmu-king-image"] if image_url else []),
     }
+    for text in (client.help_sheet(), client.help_guide()):
+        assert ("inmu-king-image" in text) is bool(image_url)
+        assert ("地端" in text) is bool(image_url)
     assert client.intents.guilds
     assert client.intents.message_content
 
@@ -2240,13 +2249,17 @@ def test_memory_text_lists_one_scope_or_both(client) -> None:
     assert only_guild.startswith("[伺服器記憶索引]") and "拉麵" not in only_guild
 
 
-def test_every_registered_command_has_a_guide_entry_and_vice_versa(client) -> None:
+async def test_every_registered_command_has_a_guide_entry_and_vice_versa(client) -> None:
     """The maintenance guard: a new command without help text (or stale help for a removed
     command) fails here, so the guide cannot drift from the code."""
     from discord_codex_bot.help import COMMAND_GUIDE
 
     prefix = client.config.command_prefix
-    registered = {c.name.removeprefix(prefix) for c in client.tree.get_commands()}
+    bot = DiscordCodexClient(replace(client.config, image_gen_url="http://h"))  # registers -image
+    try:
+        registered = {c.name.removeprefix(prefix) for c in bot.tree.get_commands()}
+    finally:
+        await bot.close()
     assert registered == set(COMMAND_GUIDE), registered ^ set(COMMAND_GUIDE)
 
 
