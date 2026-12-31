@@ -5636,7 +5636,7 @@ class DiscordCodexClient(discord.Client):
     @app_commands.rename(task="任務", file="檔案")
     @app_commands.describe(
         task="要完成的事；Bot 會自己寫程式、裝套件、上網、操作瀏覽器，做完把結果和檔案交給你",
-        file="選填：任務要用的檔案，任何格式都可以，8 MB 以內",
+        file="選填：任務要用的檔案，任何格式都可以，50 MB 以內",
         reset="選填：先清空你的工作區（之前的檔案、套件與筆記都會刪除）",
     )
     async def agent_command(
@@ -5691,19 +5691,21 @@ class DiscordCodexClient(discord.Client):
         """One model turn of an agent task, in the SerialQueue like every other. The commands
         it asks for run between two turns, so they hold up nobody."""
 
+        config = vmagent.without_rules(self.config)
+
         async def turn() -> CodexResult:
             if via.backend == AGY:
                 agy_module.check_pool(via.model, self.agy_quota)
                 try:
                     return await run_agy(
-                        text, self.config, via.model, images, resume, raw=True, plain=True
+                        text, config, via.model, images, resume, raw=True, plain=True
                     )
                 except AgyUnavailable as error:
                     agy_module.note_spent(via.model, error, self.agy_quota)
                     raise
             return await run_codex(
                 text,
-                self.config,
+                config,
                 images,
                 via.effort,
                 resume,

@@ -802,7 +802,8 @@ takes. Each member has a virtual machine of their own on the Docker host, run by
 - **Loop** (`vmagent.py`): the model answers with `<run>commands</run>`, the Bot runs them in the
   VM and sends the output back, until an answer holds no tag. `<look>path</look>` shows the model
   an image of the VM. The commands never run in the Bot's container, and the VM gets no key and no
-  login. A task ends after 200 steps; a single command has no time limit.
+  login. Neither a task nor a command has a limit of steps or time. The model runs in a directory
+  without the `AGENTS.md` of the answers, which forbids commands.
 - **Models**: `AGENT_MODELS` in order, by default Codex, then Gemini 4 Neon when Codex cannot
   answer. The next model gets the whole exchange so far. Each model turn waits in the same queue as
   the other questions; the time a command runs does not hold a place in it.
@@ -811,8 +812,8 @@ takes. Each member has a virtual machine of their own on the Docker host, run by
   member is under way.
 - **Tasks**: one per member, two at a time, the others wait in order. A task that a restart of the
   Bot interrupted is marked as such; the files stay.
-- **Files**: attachments go to `/work/in`. New files in `/work/out` come back with the answer, at
-  most 10 and each up to 8 MB or the server's upload limit. `/work`, its `NOTES.md` and installed
+- **Files**: attachments go to `/work/in`. New files in `/work/out` come back with the answer,
+  each up to 50 MB or the server's upload limit, in several messages when one does not hold them. `/work`, its `NOTES.md` and installed
   packages stay for the member's next task; `reset:True` empties the machine first.
 
 ### Image generation (optional, `IMAGE_GEN_URL`)

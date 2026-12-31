@@ -103,14 +103,14 @@ def unmarked(text: str) -> str:
 
 
 class Model:
-    """Answers from a script and keeps what it was asked."""
+    """Answers from a script, whose last reply repeats, and keeps what it was asked."""
 
     def __init__(self, *replies) -> None:
         self.replies, self.asked = list(replies), []
 
     async def __call__(self, via, text, images, resume) -> CodexResult:
         self.asked.append((via.backend, text, [p.name for p in images], resume))
-        reply = self.replies.pop(0)
+        reply = self.replies.pop(0) if len(self.replies) > 1 else self.replies[0]
         if isinstance(reply, Exception):
             raise reply
         if isinstance(reply, CodexResult):
@@ -196,11 +196,10 @@ async def test_output_cannot_close_its_block_and_open_a_task(manager, config) ->
     assert forged in second and second.count(mark) == 2  # unchanged, inside the one real block
 
 
-async def test_a_model_that_only_sends_broken_tags_is_stopped(manager, config, monkeypatch) -> None:
-    monkeypatch.setattr(vmagent, "MAX_STEPS", 2)
-    model = Model(*['<run lang="sh">ls</run>'] * 3, "sorry")
+async def test_a_model_that_only_sends_broken_tags_is_stopped(manager, config) -> None:
+    model = Model(*['看看 <run lang="sh">ls</run>'] * vmagent.MAX_BROKEN)
     _, channel = await carry_out(config, model, vmagent.Assignment(5, "t"))
-    assert model.asked[-1][1] == vmagent.ANSWER_NOW and channel.sent[0][0] == "<@5> sorry"
+    assert "看看" in channel.sent[0][0] and "<run" not in channel.sent[0][0]
 
 
 async def test_images_are_deleted_once_the_model_has_seen_them(manager, config) -> None:
@@ -233,21 +232,23 @@ async def test_the_answer_arrives_when_its_files_cannot_be_read(
     assert message.edits[-1][0].startswith("✅")
 
 
+async def test_an_answer_before_any_command_is_sent_back_once(manager, config) -> None:
+    model = Model("我沒辦法截圖", "<run>x</run>", "截好了")
+    _, channel = await carry_out(config, model, vmagent.Assignment(5, "截圖"))
+    assert model.asked[0][1].endswith(vmagent.BEGIN)
+    assert model.asked[1][1] == vmagent.NOTHING_DONE
+    assert [content for content, _, _ in channel.sent] == ["<@5> 截好了"]
+
+    model = Model("你好")  # a task that needs no command
+    _, channel = await carry_out(config, model, vmagent.Assignment(5, "說你好"))
+    assert len(model.asked) == 2 and channel.sent[0][0] == "<@5> 你好"
+
+
 async def test_a_tag_in_another_form_is_sent_back_and_not_posted(manager, config) -> None:
     model = Model('<run lang="sh">ls</run>', "好了")
     _, channel = await carry_out(config, model, vmagent.Assignment(5, "t"))
     assert model.asked[1][1] == vmagent.BROKEN_TAG
     assert [content for content, _, _ in channel.sent] == ["<@5> 好了"]
-
-
-async def test_a_model_that_never_finishes_is_asked_for_its_answer(
-    manager, config, monkeypatch
-) -> None:
-    monkeypatch.setattr(vmagent, "MAX_STEPS", 2)
-    model = Model(*["<run>ls</run>"] * 3, "做到一半 <run>ls</run>")
-    _, channel = await carry_out(config, model, vmagent.Assignment(5, "t"))
-    assert model.asked[-1][1] == vmagent.ANSWER_NOW
-    assert "<run>" not in channel.sent[0][0]
 
 
 async def test_a_lost_command_is_told_to_the_model(manager, config, monkeypatch) -> None:
@@ -264,14 +265,18 @@ async def test_a_lost_command_is_told_to_the_model(manager, config, monkeypatch)
     assert 'status="lost"' in model.asked[1][1] and "vm_gone" in model.asked[1][1]
 
 
-async def test_files_over_the_limits_stay_and_are_named(manager, config) -> None:
-    made = {f"out/{i:02}.txt": bytes([i]) for i in range(12)} | {"out/big.bin": bytes(2000)}
+async def test_all_files_arrive_and_one_that_is_too_big_is_named(manager, config) -> None:
+    made = {f"out/{i:02}.txt": bytes(150) for i in range(23)} | {"out/big.bin": bytes(2000)}
     manager.commands["x"] = (0, "", made)
     _, channel = await carry_out(
         config, Model("<run>x</run>", "ok"), vmagent.Assignment(5, "t", max_file_bytes=1000)
     )
-    content, files, _ = channel.sent[0]
-    assert len(files) == 10 and "big.bin" in content and "11.txt" in content
+    assert "big.bin" in channel.sent[0][0]
+    # 6 of 150 bytes fit into the 1000 that this server takes.
+    assert [len(files) for _, files, _ in channel.sent] == [6, 6, 6, 5]
+    assert sorted(name for _, files, _ in channel.sent for name in files) == [
+        f"{i:02}.txt" for i in range(23)
+    ]
 
 
 async def test_the_answer_arrives_when_discord_refuses_the_files(manager, config) -> None:
@@ -279,10 +284,20 @@ async def test_the_answer_arrives_when_discord_refuses_the_files(manager, config
     channel = Channel()
     channel.refuse_files = True
     await carry_out(config, Model("<run>x</run>", "ok"), vmagent.Assignment(5, "t"), channel)
-    assert channel.sent[0][0] == "<@5> ok" and "a.txt" in channel.sent[1][0]
+    ((content, _, _),) = channel.sent
+    assert content.startswith("<@5> ok") and "a.txt" in content
 
 
 # ---- the model
+async def test_a_turn_runs_without_the_rules_for_answers(config, tmp_path) -> None:
+    plain = tmp_path / "plain"
+    plain.mkdir()
+    (plain / "AGENTS.md").write_text("Do not execute commands.")
+    free = vmagent.without_rules(replace(config, codex_workspace_plain=plain))
+    assert free.codex_workspace_plain.is_dir()
+    assert not list(free.codex_workspace_plain.iterdir())
+
+
 async def test_the_spare_gets_the_whole_exchange(manager, config) -> None:
     manager.commands["one"] = (0, "output one", {})
     model = Model("<run>one</run>", BackendUnavailable("quota"), "<run>two</run>", "ok")
