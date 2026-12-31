@@ -560,9 +560,9 @@ BROKEN_READ = re.compile(
     rf"|<{_READ_NAME}\s[^<>\n]{{0,2500}}$",
     re.M,
 )
-# A model that only sends tags nobody can read is asked once more for the answer.
+# A model that only sends tags nobody can read, or the same ones again, is asked once more.
 READS_SPENT = (
-    '<RESULT kind="error">\nNone of your last tags could be read, and no more will be.'
+    '<RESULT kind="error">\nYour last tags could not be read or were all the same; no more will be read.'
     " Answer with what you have.\n</RESULT>"
 )
 READS_SPENT_MESSAGE = "（⚠️ 沒有整理出答案；請換個問法再問一次。）"
@@ -2259,7 +2259,7 @@ class DiscordCodexClient(discord.Client):
             api_seen: dict[tuple[str, str], str] = {}
             x_seen: dict[str, str] = {}  # same for X searches: each one is a Grok session
             scanned: dict[Path, str] = {}  # card scans of this answer, by image
-            unread_rounds = 0  # in a row
+            unread_rounds, last = 0, ""  # rounds in a row that bring nothing new
             while unread_rounds < computer.MAX_BROKEN:
                 step = computer.asked(result.text)
                 if not step and not request_only(result.text):
@@ -2386,7 +2386,8 @@ class DiscordCodexClient(discord.Client):
                     blocks.append(block)
                     extra.extend(shots)
                     results.append(f"<YOUR_STEP>\n{result.text}\n</YOUR_STEP>")
-                unread_rounds = 0 if served else unread_rounds + 1
+                news = served and result.text != last
+                unread_rounds, last = 0 if news else unread_rounds + 1, result.text
                 recalled = "\n\n".join(blocks)
                 recalled = defang(recalled)  # results are not the member: no USER_MESSAGE in them
                 result = await turn(
