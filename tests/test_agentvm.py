@@ -341,6 +341,19 @@ def test_a_broken_disk_does_not_replace_the_copy(vms, home, fake):
     assert copy.stat().st_mtime == 0
 
 
+def test_a_disk_that_breaks_before_an_idle_end_does_not_replace_the_copy(vms, home):
+    one, copy = vms(copies=str(home / "copies"), idle_s=1), home / "copies" / f"{A}.img"
+    one.start(A, "a", "true")
+    one.stop(A)
+    os.utime(copy, (0, 0))
+    one.start(A, "b", "true")
+    ended(one, A, "b")
+    (home / "sync_fails").touch()
+    wait_state(one, A, "stopped")
+    assert one.ended[A] == "disk_broken"
+    assert copy.stat().st_mtime == 0
+
+
 def test_reset_deletes_the_disk(vms):
     one = vms()
     one.start(A, "a", "true")

@@ -54,6 +54,9 @@ func (r *Record) open() error {
 
 func (r *Record) rotate() error {
 	r.file.Close()
+	if err := os.Remove(r.name(r.keep - 1)); err != nil && !os.IsNotExist(err) {
+		return err
+	}
 	for i := r.keep - 1; i > 0; i-- {
 		if err := os.Rename(r.name(i-1), r.name(i)); err != nil && !os.IsNotExist(err) {
 			return err
