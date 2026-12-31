@@ -319,8 +319,9 @@ def browser(rig):
 with sync_playwright() as p:
     page = p.chromium.launch(args=["--no-sandbox"]).new_page()
     page.goto("https://zh.wikipedia.org/wiki/Special:Search")
-    page.fill("input[type=search]", "台北101")
-    page.keyboard.press("Enter")
+    box = page.locator("#searchText input")  # the site replaces the one in its header while it loads
+    box.fill("台北101")
+    box.press("Enter")
     page.wait_for_url(lambda url: "Special:" not in url)
     page.screenshot(path="page.png")
     print(page.title())
