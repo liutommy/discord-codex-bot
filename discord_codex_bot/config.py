@@ -14,7 +14,7 @@ from . import datafiles
 DISCORD_ID = re.compile(r"^\d{17,20}$")
 # Discord command names: lowercase, digits, hyphen; the prefix leaves room for "-remember" etc.
 COMMAND_PREFIX = re.compile(r"^[a-z0-9][a-z0-9-]{0,19}$")
-# Codex CLI value -> Codex UI label. Verified against `codex debug models` for gpt-6-luna
+# Codex CLI value -> Codex UI label. Verified against `codex debug models` for gpt-6.2-sol
 # (supported_reasoning_levels) and the request payload each value produces; re-verify on upgrade.
 REASONING_EFFORTS = {
     "low": "Low",
@@ -350,12 +350,12 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         ),
         allowed_channel_ids=parse_id_set(values.get("ALLOWED_CHANNEL_IDS"), "ALLOWED_CHANNEL_IDS"),
         command_prefix=_command_prefix(values),
-        codex_model=values.get("CODEX_MODEL", "").strip() or "gpt-6-luna",
+        codex_model=values.get("CODEX_MODEL", "").strip() or "gpt-6.2-sol",
         codex_reasoning_effort=_effort(values),
         # Spare backend for spent ChatGPT quota or temporary Codex model capacity, written like a
         # stored model ("<backend>:<family>|<effort>"). Empty = report the failure instead.
         codex_fallback_model=values.get(
-            "CODEX_FALLBACK_MODEL", "agy:gemini-4-hydrogen|medium"
+            "CODEX_FALLBACK_MODEL", "agy:gemini-helium|medium"
         ).strip(),
         codex_home=Path(values.get("CODEX_HOME", "/var/lib/codex")),
         codex_workspace=Path(values.get("CODEX_WORKSPACE", "/workspace")),
@@ -401,7 +401,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         persona_dir=Path(values.get("PERSONA_DIR", "/opt/discord-codex/persona")),
         # Antigravity CLI backend (second backend; members pick it per user with /<prefix>-model).
         agy_home=Path(values.get("AGY_HOME", "/home/node")),
-        agy_probe_model=values.get("AGY_PROBE_MODEL", "").strip() or "gemini-4-hydrogen-low",
+        agy_probe_model=values.get("AGY_PROBE_MODEL", "").strip() or "gemini-helium-low",
         agy_settings_path=Path(
             values.get("AGY_SETTINGS_FILE", "/opt/discord-codex/agy-settings.json")
         ),
@@ -508,7 +508,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         grok_chat_max_weekly_percent=_bounded_int(
             values, "GROK_CHAT_MAX_WEEKLY_PERCENT", 80, 1, 100
         ),
-        # agy pools (Argon; Claude and GPT-OSS) are shared with the account's other users: this
+        # agy's Claude pool is shared with the account's other users: this
         # share is left to them, shrinking the same way. agy's /usage is read this often (0 =
         # never; a spent pool is still skipped once agy reports it).
         agy_reserve_percent=_bounded_int(values, "AGY_RESERVE_PERCENT", 20, 0, 100),

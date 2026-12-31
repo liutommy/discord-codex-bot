@@ -28,7 +28,7 @@ def test_loads_safe_operational_defaults() -> None:
             "ALLOWED_GUILD_IDS": "111111111111111111",
         }
     )
-    assert config.codex_model == "gpt-6-luna"
+    assert config.codex_model == "gpt-6.2-sol"
     assert config.codex_reasoning_effort == "medium"
     assert config.max_queued_jobs == 10
     assert not config.tracking_enabled
@@ -38,7 +38,7 @@ def test_loads_safe_operational_defaults() -> None:
     assert config.tracking_min_remaining_percent == 0
     assert config.consolidate_min_remaining_percent == 0
     assert config.tracking_reasoning_effort == "high"
-    assert config.codex_fallback_model == "agy:gemini-4-hydrogen|medium"
+    assert config.codex_fallback_model == "agy:gemini-helium|medium"
 
 
 def test_tracking_config_validates_switch_and_usage_gate() -> None:

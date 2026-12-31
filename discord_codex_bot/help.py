@@ -37,11 +37,11 @@ COMMAND_GUIDE: dict[str, tuple[str, list[str]]] = {
         "強度）。只選 provider 就用它的預設模型（沒有預設模型的來源要選 model）；"
         "全部留空＝"
         "查看目前設定；clear 回到伺服器預設（{default}）。換模型後下一題會新開對話。"
-        "Antigravity 的模型強度最高到 High（GPT-OSS 固定 Medium），"
-        "Gemini 4 Hydrogen 可到 Extra high；選超過上限的強度時用該模型的最高強度。",
+        "Antigravity 的 Claude 強度最高到 High，"
+        "Gemini 可到 Extra high；選超過上限的強度時用該模型的最高強度。",
         [
             "/{p}-model provider:Codex（只選來源：用 Codex 的模型）",
-            "/{p}-model provider:Antigravity model:gemini-4-hydrogen effort:Medium",
+            "/{p}-model provider:Antigravity model:gemini-helium effort:Medium",
             "/{p}-model provider:OpenRouter model:gemma（打幾個字就會出現候選）",
             "/{p}-model（留空：看目前用什麼）",
             "/{p}-model clear:True",
@@ -304,13 +304,14 @@ FEATURES: list[str] = [
 ROUTING_FEATURE = (
     "**自動挑模型**：沒用 `/{p}-model` 指定模型的話，預設模型會依每則問題的類型與難度自動挑選"
     "（閒聊與簡單問題用輕量模型，程式與要上網查的用 Codex，X 貼文用 Grok，"
-    "最難的問題大多交給 Gemini 4 Argon），"
+    "最難的問題大多交給 Gemini 4 Neon），"
     "回覆最下面會寫這次是哪個模型回答；同一段對話的難度只升不降，換了問題類型會改用最適合"
     "那類問題的模型，閒聊不會讓對話換模型。"
     "用 `/{p}-model` 指定模型就不會自動挑，`clear` 回到自動挑選；"
     "`/{p}` 的 effort 只改這一則的強度，對話照樣留在原本的模型。附圖片時依序用 "
     "{image} 看圖回答（前一個不能用才換下一個）；判斷不出來時，新對話用 {default}，"
-    "進行中的對話維持原本的模型。許願對話（`/{p}-wish`）不自動挑，整段對話都用管理者指定的模型。"
+    "進行中的對話維持原本的模型。許願對話（`/{p}-wish`）不自動挑，整段對話都用管理者指定的模型；"
+    "用 `/{p}-model` 指定模型時用你指定的模型。"
 )
 
 

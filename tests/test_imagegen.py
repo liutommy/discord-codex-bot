@@ -1366,11 +1366,11 @@ async def test_character_known_by_the_default_model_is_sent_with_its_traits(
     assert body["model"] == "wai-illustrious" and body["prompt"] == "在海邊散步"
     assert body["character"] == {"tag": "usada_pekora", "traits": ["rabbit ears"]}
     assert body["lora"] is None and body["ref_image"] is None
-    # Only the name went to the cloud judge, isolated, Codex first and then Argon.
+    # Only the name went to the cloud judge, isolated, Codex first and then Neon.
     (judge,) = calls
     assert "兔田佩克拉" in judge["prompt"] and "海邊" not in judge["prompt"]
     assert judge["spare"] == characters.JUDGE_SPARE and judge["isolated"] is True
-    assert judge["spare"][0] == "gemini-4-argon-medium"
+    assert judge["spare"][0] == "gemini-4-neon-medium"
     assert judge["schema"] == client.config.character_schema_path
     assert judge["web_search"] is True, "the name judge may search the web for the name"
     question = "是這個角色嗎？`usada_pekora`（Danbooru 上 1000 張圖）"

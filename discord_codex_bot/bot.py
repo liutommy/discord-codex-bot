@@ -385,7 +385,7 @@ FREE_MODEL_NOTE = "免費模型可能隨時不穩或下架，失敗時請換一�
 
 # What /model with only provider Antigravity picks; checked against AGY_FAMILIES at use, so a
 # renamed family asks the member to pick instead of quietly saving the server default.
-AGY_DEFAULT_FAMILY = "gemini-4-hydrogen"
+AGY_DEFAULT_FAMILY = "gemini-helium"
 
 
 X_ITEM_KINDS = ("post", "reply", "repost")  # what XFetcher produces
@@ -1832,7 +1832,7 @@ class DiscordCodexClient(discord.Client):
         return [choice.value for choice in self._provider_choices()]
 
     def _image_order(self) -> str:
-        """The routing table's image list as members read it ("Codex、Grok、Gemini 4 Hydrogen");
+        """The routing table's image list as members read it ("Codex、Grok、Gemini Helium");
         "" while routing is off. From the table, so help never drifts from what runs."""
         if self.routing is None:
             return ""
@@ -2925,8 +2925,8 @@ class DiscordCodexClient(discord.Client):
         wish: bool = False,
     ) -> RoutePlan | None:
         """Where this request goes when the router picks the model; None when it does not (Jev
-        off, or the member chose a model with /model), except for a wish turn (below), which
-        is routed either way. Every message is judged; a conversation never drops a band and
+        off, except for a wish turn (below); or the member chose a model with /model, a wish
+        turn included). Every message is judged; a conversation never drops a band and
         follows its latest message of substance (routing.decide). An image is not judged (Jev
         reads text only): that message goes down the table's `image` list (Codex → Grok → agy;
         a conversation already on a Codex cell keeps it), and the conversation's route is left
@@ -2935,7 +2935,7 @@ class DiscordCodexClient(discord.Client):
         and sends a new one to DEFAULT_MODEL, without retrying Jev. A wish turn (`wish`: the wish
         command opening one; or a conversation whose threads were marked by a wish-mode answer,
         as `_answer` tells) is not judged either: it goes to the table's wish target, with Jev
-        off (`wish_routing`) and over the member's own /model too."""
+        off too (`wish_routing`)."""
         current = None if fresh else self.threads.continued(key, replied_to, plain)
         unrouted = current is not None and current["route"] is None
         if unrouted and (guild_id is None or not self.wishes.is_wish_thread(current["thread_id"])):
@@ -2958,7 +2958,7 @@ class DiscordCodexClient(discord.Client):
             wish or any(self.wishes.is_wish_thread(thread) for thread in sources)
         )
         table = self.routing or (self.wish_routing if wish_turn else None)
-        if table is None or (not wish_turn and self._own_model(guild_id, user_id)):
+        if table is None or self._own_model(guild_id, user_id):
             return None
         turns = await asyncio.to_thread(
             lambda: [turn for thread in sources for turn in transcript_turns(self.config, thread)]
@@ -3022,15 +3022,15 @@ class DiscordCodexClient(discord.Client):
             # Codex (checked at load); a conversation already on a Codex cell keeps its cell.
             entry = table.image[0]
         if not image_turn:
-            # An agy pool under its reserve (or spent) is skipped before it is tried: Argon goes
-            # straight to the cell it replaced, Claude to its own stand-in.
+            # An agy pool under its reserve (or spent) is skipped before it is tried, for
+            # the target's own stand-in.
             if (
-                routing.is_argon(entry)
-                and route.kind in table.argon_failed
-                and not self.agy_quota.usable(quota.group_of("gemini-4-argon"))
+                routing.is_neon(entry)
+                and route.kind in table.neon_failed
+                and not self.agy_quota.usable(quota.group_of("gemini-4-neon"))
             ):
-                entry = table.argon_failed[route.kind]
-                degraded.append("argon-reserve")
+                entry = table.neon_failed[route.kind]
+                degraded.append("neon-spent")
             if (
                 routing.is_claude(entry)
                 and route.kind in table.claude_failed
@@ -3079,17 +3079,16 @@ class DiscordCodexClient(discord.Client):
         if target.backend == GROK and kind == "live-x":
             spares.append(routing.resolved(table.live_x_without_grok, model))
         stand_in = entry
-        if not image_turn and routing.is_argon(entry) and route.kind in table.argon_failed:
-            # Argon's weekly pool is small: spent, the question goes back to the cell Argon
-            # replaced, and from a Claude cell on to Claude's own stand-in.
-            stand_in = table.argon_failed[route.kind]
+        if not image_turn and routing.is_neon(entry) and route.kind in table.neon_failed:
+            # Neon failed: its stand-in answers, and from a Claude cell on Claude's own.
+            stand_in = table.neon_failed[route.kind]
             if (
                 routing.is_claude(stand_in)
                 and route.kind in table.claude_failed
                 and not self.agy_quota.usable(quota.group_of("claude-"))
             ):
                 # Claude under its reserve too. Not logged as degraded: this is a spare, and
-                # Argon may well answer itself.
+                # Neon may well answer itself.
                 stand_in = table.claude_failed[route.kind]
             spares.append(routing.resolved(await codex_effort(stand_in), model))
         if not image_turn and routing.is_claude(stand_in) and route.kind in table.claude_failed:
@@ -3211,7 +3210,7 @@ class DiscordCodexClient(discord.Client):
         LOGGER.info("Route %s", json.dumps(record, ensure_ascii=False))
 
     def _via_label(self, via: Resolved) -> str:
-        """What answered, as a member reads it: "Gemini 4 Hydrogen · 低"."""
+        """What answered, as a member reads it: "Gemini Helium · 低"."""
         if via.backend == AGY:
             name = next(
                 (label for label, by in AGY_FAMILIES.values() if via.model in by.values()),
@@ -4629,7 +4628,7 @@ class DiscordCodexClient(discord.Client):
     async def _character_judge(
         self, prompt: str, schema: Path, images: Sequence[Path], web_search: bool = False
     ) -> str:
-        """characters.Judge: one isolated turn in the Codex queue, on agy's Argon while Codex is
+        """characters.Judge: one isolated turn in the Codex queue, on agy's Neon while Codex is
         unavailable. The prompt holds only the character's name or Danbooru and Civitai data.
         Waiting and answering together get characters.JUDGE_SECONDS."""
         try:

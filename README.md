@@ -10,7 +10,7 @@ Discord guild allowlist
         |
         v
 /codex slash command ─┐
-                      ├─> discord.py -> validate -> serial queue -> codex exec (Luna, effort allowlist)
+                      ├─> discord.py -> validate -> serial queue -> codex exec (Sol, effort allowlist)
 @mention + images ────┤                                       |
 YouTube/Twitch poll ──┘ -> SQLite -> quota gate -> isolated classifier -> Discord notification
                                                               v
@@ -346,13 +346,14 @@ the second; OpenRouter and OrcaRouter (free models only, one shared OpenAI-compa
 free tier is its `-free` ids (plus `orcarouter/free`); the account must have a GitHub login linked
 or the API answers `429 free_rate_limited`. Each member picks `provider` → `model`
 (autocomplete, typing filters; the OpenRouter list is the live free-model catalog, image-capable
-first) → default `effort` with `/<prefix>-model` (Codex Luna; Gemini 4 Argon; Gemini 4
-Hydrogen; Claude Sonnet 5.5; Claude Opus 5.5; GPT-OSS 120B; whatever OpenRouter lists as free that
-hour — the agy list follows `agy models`; Gemini 4 Hydrogen replaced Gemini 3.8 Flash on
-2026-11-13, and settings saved as `agy:gemini-3.8-flash` are read as Hydrogen). Gemini 4 Argon
-has its own small weekly pool (no 5-hour window) and answers the hardest band of every routed
-type but quick (Codex) and live-x (Grok) (`config/routing.json`); when it is spent (`credits
-balance is too low`), `argon_failed` sends the question back to the cell it replaced.
+first) → default `effort` with `/<prefix>-model` (Codex Sol; Gemini 4 Neon; Gemini
+Helium; Gemini 4 Hydrogen; Claude Sonnet 5.5; Claude Opus 5.5; whatever OpenRouter lists as free that
+hour — the agy list follows `agy models`; settings saved as `agy:gemini-3.8-flash` are read as
+Helium and `agy:gemini-4-argon` as Neon, since agy no longer offers those two). Routing
+(`config/routing.json`) uses nothing weaker than Codex Sol at low, Helium at medium or Grok at low.
+Gemini 4 Neon answers the hardest band of every routed type but quick (Codex) and live-x
+(Grok); it spends the same Gemini pool as Helium, so when it fails `neon_failed` sends the
+question to a model on another pool.
 With `JEV_PICK` (`shadow` by default) the same Jev call also picks the answering model from
 `routing.json`'s `candidates` (each a routing entry, a strength rank and the option text Jev
 reads; every table cell must be one). `shadow` only logs the pick next to the table's cell;
@@ -361,13 +362,13 @@ the backend a type needs.
 A wish conversation (the `/codex-wish` turn and every later turn of that conversation) is not
 judged: it goes to `routing.json`'s `wish` target (default `codex|high`, also when the key is
 absent), checked like a table cell. It takes the same stand-ins as a cell, under the type name
-`wish` (`argon_failed` / `claude_failed` need a `wish` entry for an Argon or Claude target), the
+`wish` (`neon_failed` / `claude_failed` need a `wish` entry for a Neon or Claude target), the
 Codex effort drop near quota and then `MODEL_CHAIN`. A conversation already on a stronger
 target keeps it, and so does one whose target or the wish target has no candidate strength
-to compare (`"why": "wish-unranked"`). The wish target applies over a member's own
-`/codex-model` choice and with `JEV_ENABLED=false`, when the Bot reads `routing.json` only
-for this; a file that does not load is logged and the target is then `codex|high`. The
-`Route` log line carries `"status": "wish"` for these turns.
+to compare (`"why": "wish-unranked"`). A member's own `/codex-model` choice answers their
+wish conversations too. The wish target applies with `JEV_ENABLED=false`, when the Bot reads
+`routing.json` only for this; a file that does not load is logged and the target is then
+`codex|high`. The `Route` log line carries `"status": "wish"` for these turns.
 OpenRouter is stateless, so the Bot keeps those conversations itself (`OPENROUTER_DIR`,
 replayed within `OPENROUTER_HISTORY_CHARS`), sends the persona as the system message, inlines
 images for models the catalog marks image-capable and `reasoning.effort` for models that take it;
@@ -381,8 +382,7 @@ setting is empty (`OPENROUTER_API_KEY`, `ORCAROUTER_API_KEY`, `LOCAL_LLM_URL`) i
 neither lists nor accepts it, the help leaves it out, and a member who had picked one of its models
 gets the default (or automatic choice) until it is on again; their stored choice is kept. The shared `effort`
 option is mapped onto what each family can run
-— agy bakes the effort into the model slug (Argon and Claude: low/medium/high; Hydrogen: low/medium/high/xhigh; gpt-oss
-fixed). `agy` runs headless
+— agy bakes the effort into the model slug (Claude: low/medium/high; Gemini: low/medium/high/xhigh). `agy` runs headless
 (`--input-format stream-json`, `--conversation` to resume, `--json-schema` for structured output,
 `--add-dir` + `view_file` for images), inside a registered project so `AGENTS.md` (the persona)
 applies, with `config/agy-settings.json` denying commands, writes, URL access and MCP. Its Google
@@ -411,7 +411,7 @@ When the ChatGPT subscription quota runs out or the selected model is temporaril
 Codex reports it *inside* its JSONL stream (`codex_error_info: usage_limit_exceeded` or
 `server_overloaded`, often with an empty stderr), so the exit code alone cannot tell these remote
 conditions apart from a crash. The Bot recognises both and answers the rest of the request on
-`CODEX_FALLBACK_MODEL` (default `agy:gemini-4-hydrogen|medium`, written like a member's stored
+`CODEX_FALLBACK_MODEL` (default `agy:gemini-helium|medium`, written like a member's stored
 model; empty disables it and the member gets the usual failure message). The reply does not say
 that a spare answered — the member gains nothing from it; `/codex-status` shows the last fallback. That
 thread is not remembered as resumable — a Codex thread id means nothing to another backend —
@@ -504,13 +504,13 @@ look at them (see the privacy note in step 3).
 
 `/codex-status` must report `ChatGPT 訂閱登入有效` and the member's model. With `.env.example`
 copied as is, that is `DEFAULT_MODEL` (Grok, which needs `XSEARCH_URL`), or 「自動挑選」 when
-`JEV_ENABLED` routing is on; with `DEFAULT_MODEL` empty it is Codex `gpt-6-luna` at
+`JEV_ENABLED` routing is on; with `DEFAULT_MODEL` empty it is Codex `gpt-6.2-sol` at
 `CODEX_REASONING_EFFORT` (`medium`). A command in another server or outside the configured test channel must not execute.
 
 The Bot serializes Codex work to one request at a time and caps the queue, prompt, response, and
 runtime. `/codex` has an optional `effort` choice — Low, Medium (default), High, Extra high, Max —
 that overrides the member's stored default for one request; on Codex these map to the CLI values
-`low/medium/high/xhigh/max` verified against `codex debug models` for `gpt-6-luna` (the CLI
+`low/medium/high/xhigh/max` verified against `codex debug models` for `gpt-6.2-sol` (the CLI
 forwards any string verbatim, so the Bot only offers this allowlist). `@mention` requests use the
 member's stored effort, else `CODEX_REASONING_EFFORT`.
 
@@ -720,7 +720,7 @@ Codex already fell back to agy, and `/codex-status` shows the last fallback. A t
 outright when the plan's weekly usage is past `GROK_CHAT_MAX_WEEKLY_PERCENT` (chat and X lookups
 share one weekly quota; the rest is left for X, a reserve that shrinks from whole a week before
 the reset to none within a day of it; `AGY_RESERVE_PERCENT` keeps the same kind of reserve on the
-agy pools for Argon and Claude, read from agy's `/usage` every `AGY_USAGE_MINUTES`), or for an hour after three refused sessions in ten minutes (one alert,
+agy pool for Claude, read from agy's `/usage` every `AGY_USAGE_MINUTES`), or for an hour after three refused sessions in ten minutes (one alert,
 not one per message). A request the sidecar rejects as malformed is reported, not hidden by a
 fallback. Background jobs (memory consolidation, tracking classification) stay on Codex → agy:
 they need structured output, and their quota is not the members'.

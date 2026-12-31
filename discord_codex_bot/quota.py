@@ -42,14 +42,12 @@ def parse_time(value: object) -> datetime | None:
 
 
 # The pools the owner keeps a reserve on; any other pool is held back only once agy says spent.
-RESERVED = frozenset({"gemini-argon-wtu", "3p"})
+RESERVED = frozenset({"3p"})
 
 
 def group_of(model: str) -> str:
     """The agy pool a model slug spends (bucket ids are "<group>-<window>")."""
-    if model.startswith("gemini-4-argon"):
-        return "gemini-argon-wtu"
-    if model.startswith(("claude-", "gpt-oss")):
+    if model.startswith("claude-"):
         return "3p"
     return "gemini"
 
