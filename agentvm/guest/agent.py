@@ -117,6 +117,9 @@ def init():
     socket.sethostname("workspace")
     sh("ip", "link", "set", "lo", "up")
     if "ws.ip" in words:
+        # The network is IPv4 only. An IPv6 address of its own would become valid a second after
+        # the boot, and Chromium then ends every request with ERR_NETWORK_CHANGED.
+        write("/proc/sys/net/ipv6/conf/eth0/disable_ipv6", 1)
         sh("ip", "addr", "add", words["ws.ip"], "dev", "eth0")
         sh("ip", "link", "set", "eth0", "up")
         sh("ip", "route", "add", "default", "via", words["ws.gateway"])

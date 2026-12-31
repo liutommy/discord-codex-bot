@@ -197,6 +197,8 @@ def basics(rig):
 
 
 def network(rig):
+    got = rig.run(A, "ip -o addr show eth0 | grep -c inet6")
+    check("no IPv6 address, which would end the first pages of a browser", got["output"] == "0\n", got)
     got = rig.run(
         A,
         "curl -sS -o /dev/null -w '%{http_code}' https://www.python.org; ping -c1 -W3 1.1.1.1 | grep -c '1 received'; "
