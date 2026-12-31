@@ -1036,12 +1036,13 @@ wake the Bot by itself (Discord's reply ping lands in `mentions`); a typed `@Bot
 does, and the repost's links are then folded into the question. Delivery follows the linkclean mode above. Instagram, Reddit and Bluesky are not proxied: no live proxy that redirects humans
 and beats the native preview was found (verified 2026-09-16).
 
-An X post can carry more media than one card shows: for Discord, vxtwitter shows at most 10
-media per card and selects page N with `/p<N>` after the status path, counting photos, videos
-and gifs alike; fixupx ignores the suffix (verified 2026-11-14). The `x多圖分頁` option of
-`/<prefix>-linkclean` sets what the Bot does with such a post:
+An X post can carry more media than one card shows: when it mixes in a video or gif, vxtwitter
+shows Discord at most 10 media per card and selects page N with `/p<N>` after the status path,
+counting photos, videos and gifs alike. A post of photos alone gets one card with all of them,
+the same on every `/p<N>` (verified 2026-12-31), so it is never paged. fixupx ignores the suffix
+(verified 2026-11-14). The `x多圖分頁` option of `/<prefix>-linkclean` sets what the Bot does with such a post:
 
-- `on` (default): a link the Bot swaps to vxtwitter for a post with more than 10 media becomes
+- `on` (default): a link the Bot swaps to vxtwitter for such a post with more than 10 media becomes
   every page link, `/p1` to `/p<N>`, built from the plain `/<user>/status/<id>` path (a query
   such as `?s=20` is dropped). The media count comes from the same vxtwitter API answer as the
   sensitive flag, so paging adds no request. An unknown count, the fixupx fallback, and a

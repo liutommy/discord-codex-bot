@@ -725,12 +725,13 @@ async def test_linkclean_links_mode_replaces_only_and_never_appends(client) -> N
 
 
 def _x_post(monkeypatch, media: int, sensitive: bool = False) -> None:
-    """Every X post answers the vxtwitter API with `media` items; vxtwitter has a card."""
+    """Every X post answers the vxtwitter API with `media` items, one of them a video;
+    vxtwitter has a card."""
     import json
 
     async def fetch_text(session, url, headers):
         if url.startswith("https://api.vxtwitter.com/"):
-            items = [{"type": "image"}] * media
+            items = [{"type": "video"}, *[{"type": "image"}] * (media - 1)]
             return json.dumps({"possibly_sensitive": sensitive, "media_extended": items})
         if url.startswith("https://vxtwitter.com/"):
             return '<meta property="og:image" content="https://i.example/a.jpg">'

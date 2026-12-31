@@ -14,9 +14,10 @@ nothing member-visible. Internal cleanup (prompt, tracking ingest) is not a mode
 The same store keeps two more per-guild knobs, both riding on the linkclean mode for
 delivery, so ``off`` silences them too. ``embedfix`` (embedfix.py): whether links are also
 swapped to embed-fixer proxies. ``xpages``: what happens to an X post with more media than
-one vxtwitter card shows -- ``on`` (default) delivers every page link of the links the Bot
-swaps to vxtwitter, ``all`` also adds the missing page links under the vxtwitter / fixvx
-links members post themselves, ``off`` keeps one link per post. One knob with three levels
+one vxtwitter card shows (photos alone always fit) -- ``on`` (default) delivers every page
+link of the links the Bot swaps to vxtwitter, ``all`` also adds the missing page links under
+the vxtwitter / fixvx links members post themselves, ``off`` keeps one link per post. One knob
+with three levels
 rather than two switches: adding pages to members' links without paging the Bot's own swaps
 is no useful setting, and one menu keeps the choice in one place.
 """

@@ -58,9 +58,11 @@ _X_STATUS = re.compile(r"^/[A-Za-z0-9_]{1,20}/status/\d+")
 # Hosts whose status paths the vxtwitter API answers: X itself, and the vxtwitter service under
 # both of its names (fixvx.com 302-redirects to vxtwitter.com; checked 2026-11-14).
 X_API_HOSTS = frozenset({"x.com", "twitter.com", "vxtwitter.com", "fixvx.com"})
-# vxtwitter shows Discord at most PAGE_SIZE media of a post per card; /p<N> after the status
-# path selects page N, and the page count covers every media item (photos, videos and gifs
-# alike). fixupx ignores /pN, so only vxtwitter links are paged (all checked 2026-11-14).
+# vxtwitter shows Discord at most PAGE_SIZE media per card of a post that mixes in a video or
+# gif; /p<N> after the status path selects page N, and the page count covers every media item
+# (photos too). A post of photos alone is one card holding all of them, whatever /pN says (since
+# upstream's 96c8eff of 2026-12-08; checked on two 20-photo posts 2026-12-31). fixupx ignores
+# /pN, so only vxtwitter links are paged.
 PAGE_SIZE = 10
 PAGED_PROXY = "vxtwitter.com"
 # The member-posted links whose missing pages the Bot can add (`fill`).
@@ -221,8 +223,9 @@ async def rating(url: str, fetch: Fetch) -> bool | None:
 
 
 async def _rating(url: str, fetch: Fetch) -> tuple[bool | None, int | None]:
-    """The rating, plus how many media items the post carries when the same answer says so
-    (X only: the vxtwitter API's `media_extended`); paging needs no request of its own."""
+    """The rating, plus how many media items the post spreads over pages when the same answer
+    says so (X only: the vxtwitter API's `media_extended`); paging needs no request of its own.
+    0 for a post of photos alone, which vxtwitter does not page."""
     host, path = _host(url)
     media = None
     if host == "pixiv.net" and (match := _PIXIV_ID.match(path)):
@@ -234,7 +237,9 @@ async def _rating(url: str, fetch: Fetch) -> tuple[bool | None, int | None]:
         value = _json_path(text, "possibly_sensitive")
         restricted = None if value is None else bool(value)
         items = _json_path(text, "media_extended")
-        media = len(items) if isinstance(items, list) else None
+        if isinstance(items, list):
+            photos = all(_json_type(item) == "image" for item in items)
+            media = 0 if photos else len(items)
     else:
         return False, None
     if restricted is None:
@@ -243,9 +248,9 @@ async def _rating(url: str, fetch: Fetch) -> tuple[bool | None, int | None]:
 
 
 def page_links(url: str, media: int | None) -> tuple[str, ...]:
-    """Every page link (/p1 ... /pN, on vxtwitter) of the post behind `url` when its media do
-    not fit one card; empty when they do, when the count is unknown, or when `url` is not a
-    plain post link."""
+    """Every page link (/p1 ... /pN, on vxtwitter) of the post behind `url` when its media (the
+    count from `_rating`) do not fit one card; empty when they do, when the count is unknown,
+    or when `url` is not a plain post link."""
     match = _PLAIN_STATUS.match(urlsplit(url).path)
     if match is None or media is None or media <= PAGE_SIZE:
         return ()
@@ -273,6 +278,10 @@ async def fill(url: str, fetch: Fetch) -> Fix | None:
     return Fix(url, restricted, pages[1:])
 
 
+def _json_type(item: object) -> object:
+    return item.get("type") if isinstance(item, dict) else None
+
+
 def _json_path(text: str | None, *keys: str):
     try:
         node = json.loads(text or "")
@@ -286,8 +295,8 @@ def _json_path(text: str | None, *keys: str):
 async def pick(url: str, fetch: Fetch, paging: bool = True) -> Fix | None:
     """The first candidate proxy whose page (as the crawler sees it) carries a card, with
     the spoiler flag from the site's rating; None when the caller should keep the link.
-    With `paging`, a vxtwitter swap of a post with more media than one card shows becomes
-    page 1 plus the further page links."""
+    With `paging`, a vxtwitter swap of a post with more media than one card shows (photos
+    alone always fit) becomes page 1 plus the further page links."""
     rule = _rule(url)
     if rule is None:
         return None

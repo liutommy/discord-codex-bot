@@ -4277,7 +4277,7 @@ class DiscordCodexClient(discord.Client):
 
     @app_commands.describe(
         action="查詢，或設為全部清洗／只清洗純連結／全關",
-        pages="選填：X 貼文超過 10 張圖或影片時，要不要補上每一頁的連結",
+        pages="選填：X 貼文混有影片或 GIF 且超過 10 個時，要不要補上每一頁的連結",
     )
     @app_commands.rename(pages=XPAGES_NAME)
     @app_commands.choices(action=LINKCLEAN_CHOICES, pages=XPAGES_CHOICES)
