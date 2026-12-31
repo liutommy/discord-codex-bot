@@ -17,7 +17,7 @@ from discord_codex_bot import bot as bot_module
 from discord_codex_bot.attachments import agent_files_root, validate_attachment
 from discord_codex_bot.backends import BackendUnavailable
 from discord_codex_bot.bot import DiscordCodexClient
-from discord_codex_bot.codex import CodexResult, _prompt
+from discord_codex_bot.codex import TAKEN_OVER, CodexResult, _prompt
 from discord_codex_bot.config import load_config
 from discord_codex_bot.output import DISCORD_MESSAGE_LIMIT
 
@@ -455,10 +455,13 @@ async def test_the_spare_gets_the_steps_that_are_done(manager, ask, client, monk
     result = await ask(Model("第一步\n<run>one</run>", BackendUnavailable("quota")), "the task")
     assert result.text == "完成" and result.via.backend == "agy"
     text, kw = spare.asked[0]
-    assert text == "the task" and "resume" not in kw
-    links = kw["links"]
-    assert bot_module.TAKEN_OVER in links and "<YOUR_STEP>\n第一步\n<run>one</run>" in links
-    assert "output one" in links and spare.asked[1][1]["resume"] == "a1"
+    assert text == "the task" and kw["resume"] == ""
+    work = kw["work"]
+    assert "<YOUR_STEP>\n第一步\n<run>one</run>" in work and "output one" in work
+    built = _prompt("the task", links="a page", work=work)
+    order = ("a page", "the task\n</USER_MESSAGE>", TAKEN_OVER, "\n<WORK_SO_FAR>\n", "output one")
+    assert sorted(order, key=built.index) == list(order)
+    assert spare.asked[1][1]["resume"] == "a1"
 
 
 # ---- stopping and waiting
@@ -482,6 +485,32 @@ async def test_cancelling_stops_the_command_and_shows_progress_before(
     assert client.computers.slots._value == computer.MAX_RUNNING
     assert not client.computers.turns[MEMBER].locked()
     assert not attachments.LIVE and not list(agent_files_root(config).iterdir())
+
+
+async def test_commands_done_before_a_cancel_are_on_record(manager, ask, client) -> None:
+    manager.commands["first"] = (0, "output one", {})
+    manager.endless.add("second")
+    talk = client.talks.new()
+    reply = "<run>first</run>\n<run>second</run>"
+    task = asyncio.create_task(ask(Model(reply), talk=talk))
+    async with asyncio.timeout(5):
+        while not (talk.turns and talk.turns[0].steps and "one" in talk.turns[0].steps[0].got):  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    # A Bot that dies now has it on disk too, with the command that was running.
+    (step,) = type(client.talks)(client.talks.directory).open(talk.id).turns[0].steps
+    assert step.said == reply and "output one" in step.got and computer.UNFINISHED in step.got
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert talk.turns[0].answer == "" and talk.turns[0].steps == [step]
+
+
+async def test_a_finished_step_is_on_record_once(manager, ask, client) -> None:
+    manager.commands["first"] = (0, "output one", {})
+    talk = client.talks.new()
+    await ask(Model("<run>first</run>", "好"), talk=talk)
+    (step,) = talk.turns[0].steps
+    assert "output one" in step.got and computer.UNFINISHED not in step.got
 
 
 async def test_a_second_cancel_does_not_cut_the_stop_short(manager, ask, monkeypatch) -> None:

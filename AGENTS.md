@@ -39,6 +39,7 @@ Flag only what the diff shows: a wrong result, a broken boundary, or a rule belo
 ### Backends and fallback
 
 - A thread id belongs to the backend that created it. Flag a path that resumes one backend's id on another, or stores a fallback backend's thread id under the model the member chose.
+- `talks.py` holds the conversation; a backend's thread is only a cache of it. Flag a path that answers a member's turn without recording it there, or that starts a thread without giving it the turns it has not seen (`Talk.unseen`).
 
 ### State and time
 

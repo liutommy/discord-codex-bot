@@ -120,6 +120,10 @@ BROKEN = (
     "Nothing ran: your reply holds a <run> or <look> tag that is not in the documented form. Send "
     "it again as <run>commands</run> or <look>path</look>, or answer without a tag."
 )
+UNFINISHED = (  # in the Bot's record after the results so far, until the reply is carried out
+    "(No more results of this reply. A command without a result above may still be running, or have"
+    " run in part: look at what is there before you do it again.)"
+)
 NO_COMPUTER = "Nothing ran: there is no computer here. Answer without <run> and <look>."
 SET_UP = (
     "mkdir -p in out; head -c 6000 NOTES.md 2>/dev/null; echo;"
@@ -377,9 +381,11 @@ class Computer:
         self.gifts.append((chosen, read))
         return f"/work/in/{chosen}"
 
-    async def carry_out(self, answer: str) -> tuple[bool, str, list[Path]]:
+    async def carry_out(
+        self, answer: str, so_far: Callable[[str], None] = lambda _: None
+    ) -> tuple[bool, str, list[Path]]:
         """The steps in a reply, in order: whether they were carried out, the results for the
-        model, and the images it asked for."""
+        model, and the images it asked for. `so_far` gets the results after each step."""
         steps = sorted(
             (m for tag in (RUN_TAG, LOOK_TAG) for m in tags.live(tag, answer)),
             key=lambda m: m.start(),
@@ -427,6 +433,7 @@ class Computer:
                     image, block = await self._look(step[1])
                     images += [image] if image else []
                 blocks.append(block)
+                so_far("\n\n".join(blocks))
         except VMError as error:
             LOGGER.warning("VM failed member=%s: %s", self.vm.member, error)
             blocks.append(

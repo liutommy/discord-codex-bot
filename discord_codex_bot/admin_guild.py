@@ -225,7 +225,7 @@ async def summary(client: Any, args: dict) -> dict:
         key,
         user_id,
         lambda on_note, on_delta: client._answer(
-            prompt, [], guild_id, user_id, resume="", on_delta=on_delta, entry=entry
+            prompt, [], guild_id, user_id, on_delta=on_delta, entry=entry
         ),
     )
     remove_dir(result.generated_dir)  # nothing is delivered from here
@@ -249,18 +249,12 @@ async def ask(client: Any, args: dict) -> dict:
     # The steps of /codex, without the Discord message around them.
     effort_value = effort or client._member_effort(guild_id, user_id)
     key = ThreadStore.key(guild_id, channel_id, user_id)
-    plain = client.memory.get_persona_off(guild_id, user_id)
-    model = client._model(guild_id, user_id)
-    resume = "" if new else client.threads.current(key, plain=plain, model=model)
+    now = discord.utils.time_snowflake(discord.utils.utcnow())
+    talk = await client._talk(key, new_at=now if new else 0)
     recent = ""
     if not new:
-        now = discord.utils.time_snowflake(discord.utils.utcnow())
         recent = await client._recent(guild_id, channel_id, user_id, now)
-    routed = await client._route(
-        key, None, guild_id, user_id, prompt, [], plain, fresh=new, effort=effort
-    )
-    if routed is not None:
-        resume = routed.resume
+    routed = await client._route(talk, guild_id, user_id, prompt, [], effort=effort)
     result = await _as_member(
         client,
         key,
@@ -271,23 +265,21 @@ async def ask(client: Any, args: dict) -> dict:
             guild_id,
             user_id,
             effort_value,
-            resume,
+            talk,
+            routed,
             on_note=on_note,
             on_delta=on_delta,
             channel_id=channel_id,
             recent=recent,
             fresh=new,
             entry=client._slash_entry(client.codex_command, "prompt"),  # the steps of /codex
-            **client._routed_kw(routed),
         ),
     )
     remove_dir(result.generated_dir)  # files are not delivered to the CLI; listed below
     if routed is not None:
         client._log_route(routed, result)
     # No message id: nothing was posted, so the conversation continues by its key alone.
-    client._remember(
-        key, result.thread_id, None, plain, *client._routed_memo(routed, result, model)
-    )
+    client._remember(key, talk, result.thread_id, None)
     if result.via is None:  # _answer's own failure text (queue full, backend failed)
         raise AdminError(result.text)
     answer = result.text
@@ -517,7 +509,7 @@ HANDLERS: dict[str, Handler] = {
 PERSONA_NOTE = (
     "人設與預設輸出風格是所有伺服器共用的（和 /persona 相同，那裡只有伺服器管理層能用）。\n"
     "有設定 BACKUP_DIR 時，改動會先備份被取代的版本；接著重建 Codex 的工作目錄，\n"
-    "並讓所有進行中的對話串重新開始。persona clear 只有真的還原了東西才會這樣做"
+    "進行中的對話從下一則開始套用。persona clear 只有真的還原了東西才會這樣做"
     "（本來就是 image 預設時什麼都不變）。"
 )
 AS_MEMBER = (

@@ -9,7 +9,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from . import computer, imagegen, quota
-from .backends import BackendUnavailable
+from .backends import BackendUnavailable, ThreadLost
 from .codex import (
     MAX_PROCESS_OUTPUT_BYTES,
     CodexResult,
@@ -266,6 +266,7 @@ async def run_agy(
     history: str = "",
     entry: str = "",
     recent: str = "",
+    work: str = "",
 ) -> CodexResult:
     """One turn on Antigravity CLI with the same contract as run_codex. `on_delta(text)` is
     called with the accumulated answer as agy streams it.
@@ -293,6 +294,7 @@ async def run_agy(
             computer=computer.prompt_note(config),
             entry=entry,
             recent=recent,
+            work=work,
         )
     )
     args = ["--project", project, "--model", model, "--output-format", "stream-json"]
@@ -311,20 +313,18 @@ async def run_agy(
         )
     stdin = json.dumps({"event": "user", "message": {"content": prompt}}, ensure_ascii=False) + "\n"
     code, out, err = await _run(args, stdin, workspace, config, on_delta)
-    if code != 0 and resume:
-        LOGGER.warning("agy resume of %s failed (%s); starting a new conversation", resume, code)
-        index = args.index("--conversation")
-        args = args[:index] + args[index + 2 :]
-        resume = ""
-        code, out, err = await _run(args, stdin, workspace, config, on_delta)
     conversation, response, error = parse_stream(out)
     if code != 0 or error:
         summary = error or " | ".join(err.strip().splitlines()[-3:])
         if NETWORK.search(summary):
             kind: type[Exception] = AgyNetworkError
+        elif _UNAVAILABLE.search(summary):
+            kind = AgyUnavailable
         else:
-            kind = AgyUnavailable if _UNAVAILABLE.search(summary) else RuntimeError
+            kind = ThreadLost if resume else RuntimeError
         raise kind(f"agy exited with code {code}: {summary}")
+    if resume and conversation != resume:
+        raise ThreadLost(f"agy answered in {conversation or 'no conversation'}, not in {resume}")
     if not response.strip():
         detail = f" ({err.strip()[-160:]})" if err.strip() else ""
         raise AgyUnavailable("agy returned no response" + detail)

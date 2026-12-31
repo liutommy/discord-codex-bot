@@ -28,7 +28,9 @@ from discord_codex_bot.bot import (
 from discord_codex_bot.config import Config
 from discord_codex_bot.earlier import read_earlier
 from discord_codex_bot.linkclean import snowflake_before
+from discord_codex_bot.routing import Route
 from discord_codex_bot.summary import render_transcript
+from discord_codex_bot.talks import Thread
 from discord_codex_bot.ui import NOT_YOUR_LINK, LinkDeleteView
 
 
@@ -146,37 +148,36 @@ async def test_wish_mode_follows_the_conversation_and_lists_only_speakers_open_w
     client.wishes.set_status(closed.id, "done")
     client.wishes.add(GUILD + 1, ALLOWED, None, USER, "別服的", "原話", "需求", "可行")
     codex.replies = [WISH, "答案"]
-    result = await client._answer("確認", [], GUILD, USER, channel_id=555, wish=True)
+    talk = client.talks.new()
+    result = await client._answer("確認", [], GUILD, USER, channel_id=555, wish=True, talk=talk)
     assert (
         "已記下願望" in result.text
         and "這段對話由成員以許願指令開啟" in codex.calls[0][2]["memory"]
     )
-    assert result.thread_id == "t1" and client.wishes.is_wish_thread("t1")
+    assert client.wishes.is_wish_thread(talk.id)
     [wish] = client.wishes.list(guild_id=GUILD, statuses=("open",), user_id=USER)
     assert wish.channel_id == 555 and wish.message_id is None
-    # A later turn resuming the marked thread is a wish turn, and the id it ends on (a backend
-    # may hand back a new one) is marked too, so the turn after that still is one.
-    result = await client._answer("進度", [], GUILD, USER, channel_id=ALLOWED, resume="t1")
+    # A later turn of the marked conversation is a wish turn, whoever asks it.
+    result = await client._answer("進度", [], GUILD, USER, channel_id=ALLOWED, talk=talk)
     section = codex.calls[-1][2]["memory"].split("[許願池]\n")[1]
     assert f"#{wish.id} 「貼文搜尋」（待評估）" in section
     assert all(title not in section for title in ("別人的", "結案的", "別服的"))
-    assert result.thread_id == "t2" and client.wishes.is_wish_thread("t2")
     codex.replies = [WISH]
-    result = await client._answer("確認", [], GUILD, USER + 2, channel_id=ALLOWED, resume="t2")
+    result = await client._answer("確認", [], GUILD, USER + 2, channel_id=ALLOWED, talk=talk)
     assert "你目前沒有還沒結案的願望" in codex.calls[-1][2]["memory"]
     assert "已記下願望" in result.text and len(client.wishes.list(user_id=USER + 2)) == 1
-    # A routed conversation moved to another backend resumes nothing; its earlier threads still
-    # make it a wish conversation.
-    await client._answer("進度", [], GUILD, USER, channel_id=ALLOWED, earlier_threads=("t1",))
+    # One from before the Bot kept its own record is marked by its thread.
+    client.wishes.mark_thread("t-old", GUILD, USER)
+    old = talk_on(client, "t-old")
+    await client._answer("進度", [], GUILD, USER, channel_id=ALLOWED, talk=old)
     assert "[許願池]" in codex.calls[-1][2]["memory"]
     # An ordinary conversation is not: no section, and a wish tag is only noted, never retried.
     calls = len(codex.calls)
     codex.replies = [WISH]
-    result = await client._answer("確認", [], GUILD, USER, channel_id=ALLOWED, resume="t-plain")
+    plain = talk_on(client, "t-plain")
+    result = await client._answer("確認", [], GUILD, USER, channel_id=ALLOWED, talk=plain)
     assert len(codex.calls) == calls + 1 and "[許願池]" not in codex.calls[-1][2]["memory"]
-    assert "這段對話不是許願對話" in result.text and not client.wishes.is_wish_thread(
-        result.thread_id
-    )
+    assert "這段對話不是許願對話" in result.text and not client._is_wish(plain)
     assert len(client.wishes.list(guild_id=GUILD, user_id=USER)) == 2  # 貼文搜尋 and 結案的
     # Outside a guild there is no wish mode, even when asked for.
     await client._answer("進度", [], None, USER, wish=True)
@@ -340,8 +341,7 @@ async def test_wish_command_opens_a_wish_conversation_that_replies_continue(
     codex, _ = backends
     codex.replies = ["請問要搜尋哪些頻道？" + "長" * 2000]
     key = client.threads.key(GUILD, ALLOWED, USER)
-    model = client._model(GUILD, USER)
-    client.threads.remember(key, "t-old", 100, plain=False, model=model)
+    client._remember(key, talk_on(client, "t-old"), "t-old", 100)
     edits, followups, refusals, deferred = [], [], [], []
 
     async def defer(thinking=False):
@@ -362,6 +362,7 @@ async def test_wish_command_opens_a_wish_conversation_that_replies_continue(
 
     monkeypatch.setattr(client, "_run_tracked", run_tracked)
     interaction = types.SimpleNamespace(
+        id=101,
         guild_id=GUILD,
         channel_id=ALLOWED,
         channel=types.SimpleNamespace(id=ALLOWED),
@@ -376,10 +377,11 @@ async def test_wish_command_opens_a_wish_conversation_that_replies_continue(
     assert kw["resume"] == "" and "[許願池]" in kw["memory"] and deferred == [True]
     assert edits[-1].startswith("**問**（許願") and "\n> 想搜尋 @everyone 的舊貼文\n" in edits[-1]
     assert followups and all(len(chunk) <= 2000 for chunk in [edits[-1], *followups])
-    # Replying to the answer, or asking again in the channel, continues the marked thread.
-    assert client.threads.by_message(999, plain=False, model=model) == "t1"
-    assert client.threads.current(key, plain=False, model=model) == "t1"
-    assert client.wishes.is_wish_thread("t1") and not client.wishes.is_wish_thread("t-old")
+    # Replying to the answer, or asking again in the channel, continues the marked conversation.
+    talk = await client._talk(key)
+    assert await client._talk(key, 999) is talk
+    assert [thread.id for thread in talk.threads.values()] == ["t1"] and client._is_wish(talk)
+    assert not client._is_wish(await client._talk(key, 100))
     command = client.tree.get_command("codex-wish")
     assert command.parameters[0].display_name == "需求" and command.parameters[0].required
     interaction.guild_id = None
@@ -1033,6 +1035,19 @@ GUILD, USER = 111111111111111111, 5
 ALLOWED = 222222222222222222  # the conftest allowlisted channel
 
 
+def talk_on(client, thread_id: str, model: str = "codex:gpt-5.6-luna", plain: bool = False):
+    """A conversation that `model` has the thread `thread_id` of."""
+    talk = client.talks.new()
+    talk.threads[model] = Thread(thread_id, plain, client.talks.version)
+    return talk
+
+
+def on_plan(backend: str, model: str, effort: str) -> bot_module.RoutePlan:
+    """The router's pick, as `_answer` gets it."""
+    route = Route(f"{backend}:{model}|{effort}", "M", "chat")
+    return bot_module.RoutePlan(Resolved(backend, model, effort), route)
+
+
 class FakeBackend:
     """Stands in for run_codex / run_agy; each call answers with the next reply (last repeats)
     and a fresh thread id so the recall loop's `resume` chaining is observable."""
@@ -1075,7 +1090,7 @@ async def test_answer_defaults_to_codex_with_stored_or_explicit_effort(client, b
     client.memory.set_model(GUILD, USER, "codex:gpt-5.6-luna|low")
     await client._answer("q", [], GUILD, USER)
     assert codex.calls[-1][2]["effort"] == "low"  # the member's stored level
-    await client._answer("q", [], GUILD, USER, effort="max", resume="t-old")
+    await client._answer("q", [], GUILD, USER, effort="max", talk=talk_on(client, "t-old"))
     assert codex.calls[-1][2]["effort"] == "max" and codex.calls[-1][2]["resume"] == "t-old"
 
 
@@ -1243,14 +1258,19 @@ async def test_answer_falls_back_to_the_spare_backend_when_codex_quota_is_spent(
 
     monkeypatch.setattr(bot_module, "run_codex", spent)
     monkeypatch.setattr(bot_module, "run_agy", agy)
-    result = await client._answer("q", [], GUILD, USER, resume="t-old")
+    talk = talk_on(client, "t-old")
+    result = await client._answer("q", [], GUILD, USER, talk=talk)
     assert result.text == "備援答案"  # no notice: the member gains nothing from it (owner ruling)
     assert agy.calls[0][1] == ("gemini-helium-medium",)  # CODEX_FALLBACK_MODEL default
     when, why, failed, spare = client._last_fallback  # /status is where the fallback shows
     assert isinstance(why, CodexUsageLimit) and failed == "codex"
     assert (spare.backend, spare.model) == ("agy", "gemini-helium-medium")
-    assert "resume" not in agy.calls[0][2]  # a Codex thread id means nothing to agy
-    assert result.thread_id == "" and not result.resumed  # nothing to resume back on Codex
+    assert agy.calls[0][2]["resume"] == ""  # a Codex thread id means nothing to agy
+    # Both threads are kept: each goes on when its model answers again.
+    assert {m: t.id for m, t in talk.threads.items()} == {
+        "codex:gpt-5.6-luna": "t-old",
+        "agy:gemini-helium": "t1",
+    }
 
 
 async def test_answer_falls_back_silently_when_codex_is_overloaded(client, monkeypatch) -> None:
@@ -1261,12 +1281,12 @@ async def test_answer_falls_back_silently_when_codex_is_overloaded(client, monke
 
     monkeypatch.setattr(bot_module, "run_codex", overloaded)
     monkeypatch.setattr(bot_module, "run_agy", agy)
-    result = await client._answer("q", [], GUILD, USER, resume="t-old")
+    talk = talk_on(client, "t-old")
+    result = await client._answer("q", [], GUILD, USER, talk=talk)
     assert result.text == "滿載備援答案"
     assert isinstance(client._last_fallback[1], CodexServerOverloaded)
     assert agy.calls[0][1] == ("gemini-helium-medium",)
-    assert "resume" not in agy.calls[0][2]
-    assert result.thread_id == "" and not result.resumed
+    assert agy.calls[0][2]["resume"] == "" and len(talk.threads) == 2
 
 
 async def test_answer_alerts_the_operator_when_the_codex_login_is_gone(client, monkeypatch) -> None:
@@ -1284,10 +1304,10 @@ async def test_answer_alerts_the_operator_when_the_codex_login_is_gone(client, m
     monkeypatch.setattr(bot_module, "run_codex", gone)
     monkeypatch.setattr(bot_module, "run_agy", agy)
     monkeypatch.setattr(client.alerts, "login_lost", login_lost)
-    result = await client._answer("q", [], GUILD, USER, resume="t-old")
+    talk = talk_on(client, "t-old")
+    result = await client._answer("q", [], GUILD, USER, talk=talk)
     assert result.text == "登入失效備援答案"  # the operator is told, the member is not
     assert alerts == [("Codex", "Unauthorized")]
-    assert result.thread_id == "" and not result.resumed
 
 
 async def test_answer_without_a_spare_backend_reports_the_failure(client, monkeypatch) -> None:
@@ -1478,8 +1498,9 @@ async def test_two_turns_of_one_local_conversation_run_one_after_the_other(clien
     """Negative control: a second message in the same local conversation waits for the first
     to save its transcript; a new conversation does not wait for anyone."""
     local.gate = asyncio.Event()
-    first = asyncio.create_task(client._answer("一", [], GUILD, USER, resume="lo-1"))
-    second = asyncio.create_task(client._answer("二", [], GUILD, USER, resume="lo-1"))
+    talk = talk_on(client, "lo-1", client._model(GUILD, USER))
+    first = asyncio.create_task(client._answer("一", [], GUILD, USER, talk=talk))
+    second = asyncio.create_task(client._answer("二", [], GUILD, USER, talk=talk))
     fresh = asyncio.create_task(client._answer("新", [], GUILD, USER))
     await asyncio.sleep(0.05)
     assert sorted(local.log) == [("in", ""), ("in", "lo-1")], "the same thread waits"
@@ -1570,11 +1591,12 @@ def test_remember_wakes_the_harvester_only_on_a_thread_switch(client) -> None:
 
     client._harvest_wakeup = asyncio.Event()
     key = "1:2:3"
-    client._remember(key, "a", 10, False, "codex:gpt-5.6-luna")
+    talk = client.talks.new()
+    client._remember(key, talk, "a", 10)
     assert not client._harvest_wakeup.is_set()
-    client._remember(key, "a", 11, False, "codex:gpt-5.6-luna")  # same thread continued
+    client._remember(key, talk, "a", 11)  # same thread continued
     assert not client._harvest_wakeup.is_set()
-    client._remember(key, "b", 12, False, "codex:gpt-5.6-luna")
+    client._remember(key, talk, "b", 12)
     assert client._harvest_wakeup.is_set()
     assert client.threads.harvest_candidates() == [(key, "a")]
 
@@ -2132,17 +2154,12 @@ async def test_status_text_reports_member_settings_and_system(client, monkeypatc
     client.memory.add("user", GUILD, USER, "拉麵", "小明喜歡拉麵")
     key = ThreadStore.key(GUILD, 555, USER)
     client.memory.set_persona_off(GUILD, USER, True)
-    client.threads.remember(key, "oc-abc", None, plain=True, model="orcarouter:tencent/hy3-free")
+    client._remember(key, client.talks.new(), "oc-abc", None)
     text = await client._status_text(GUILD, 555, USER)
     assert "模型：OrcaRouter · tencent/hy3-free（你設定）· 強度 無 · 看不到圖" in text
     assert "風格：條列、少於 50 字；人設：關閉" in text
-    assert "續接：會接續 0 分鐘前的對話（OrcaRouter · tencent/hy3-free）" in text
+    assert "續接：會接續 0 分鐘前的對話，換模型也接得上" in text
     assert "個人 1 條" in text
-
-    # switching model makes the old thread non-resumable: status says so
-    client.memory.set_model(GUILD, USER, "codex:gpt-5.6-luna")
-    text = await client._status_text(GUILD, 555, USER)
-    assert "續接：0 分鐘前的對話是 OrcaRouter · tencent/hy3-free／另一種風格，下一句會新開" in text
 
     # a router without a key is not listed
     client.config = replace(client.config, orcarouter_api_key="", gemini_api_key="")
@@ -2617,9 +2634,9 @@ async def test_handle_answer_button_remember_and_redo(client, backends, monkeypa
     # ("那他呢？") is answered as if the conversation before it had never happened.
     from discord_codex_bot.threads import ThreadStore
 
-    plain, model = bool(client.memory.get_style(GUILD, USER)), client._model(GUILD, USER)
     key = ThreadStore.key(GUILD, ALLOWED, USER)
-    client.threads.remember(key, "thread-abc", 4242, plain=plain, model=model)
+    talk = talk_on(client, "thread-abc")
+    client._remember(key, talk, "thread-abc", 4242)
     await client.handle_answer_button(interaction, "redo", USER)
     assert interaction.response.deferred
     assert sent[-1][0] == "followup" and sent[-1][2] == "AnswerView"
@@ -2629,7 +2646,7 @@ async def test_handle_answer_button_remember_and_redo(client, backends, monkeypa
     assert recover_exchange(sent[-1][1]) == ("今天吃什麼", "答案")
     assert backends[0].calls[-1][0] == "今天吃什麼"
     assert backends[0].calls[-1][2]["resume"] == "thread-abc"
-    assert client.threads.by_message(9999, plain=plain, model=model) == "t1"  # redo answer linked
+    assert await client._talk(key, 9999) is talk  # redo answer linked
     empty = NS(
         message=NS(content="沒有引用", reference=None),
         guild_id=GUILD,
@@ -4197,13 +4214,14 @@ async def test_uploading_a_persona_retires_every_live_thread_and_keeps_the_old_o
 
     client = _operator_client(config, tmp_path)
     key = ThreadStore.key(GUILD, 555, USER)
-    model = "codex:gpt-5.6-luna"
-    client.threads.remember(key, "t-old", None, plain=False, model=model)
-    assert client.threads.current(key, plain=False, model=model) == "t-old"
+    talk = talk_on(client, "t-old")
+    client._remember(key, talk, "t-old", None)
 
     report = await client._save_instructions({bot_module.instructions.PERSONA: "新人設"}, USER)
-    # Codex reads AGENTS.md once per thread, so a live thread would keep the old persona forever
-    assert client.threads.current(key, plain=False, model=model) == ""
+    # Codex reads AGENTS.md once per thread, so a live thread would keep the old persona forever:
+    # the conversation goes on in a new one.
+    assert await client._talk(key) is talk
+    assert talk.thread("codex:gpt-5.6-luna", False, client.talks.version) == ""
     assert (client.config.codex_workspace / "AGENTS.md").read_text("utf-8") == "RULES\n\n\n新人設\n"
     assert "人設：上傳版" in report and "備份：" in report
     kept = sorted((client.config.backup_dir / "instructions").glob("persona-*.md"))
@@ -4454,14 +4472,14 @@ async def test_skipping_grok_before_the_turn_is_a_fallback_too(client, monkeypat
         client.config, model_chain=("grok:grok-4.7|medium", "agy:gemini-helium|medium")
     )
     client.memory.set_model(GUILD, USER, "grok:grok-4.7|medium")
-    result = await client._answer("q", [], GUILD, USER, resume="gk-old")
+    talk = talk_on(client, "gk-old", "grok:grok-4.7")
+    result = await client._answer("q", [], GUILD, USER, talk=talk)
     assert result.text == "備援答案" and len(agy.calls) == 1
-    assert "resume" not in agy.calls[0][2]
-    assert result.thread_id == "" and not result.resumed
+    assert agy.calls[0][2]["resume"] == "" and len(talk.threads) == 2
     # A recall round chains on the spare's own thread, as with any other fallback.
     agy.replies = ['<search scope="user" query="綠茶"/>', "答案"]
-    await client._answer("q", [], GUILD, USER, resume="gk-old")
-    assert "resume" not in agy.calls[1][2] and agy.calls[2][2]["resume"] == "t2"
+    await client._answer("q", [], GUILD, USER, talk=talk)
+    assert agy.calls[1][2]["resume"] == "t1" and agy.calls[2][2]["resume"] == "t2"
 
 
 ROUTED_CHAIN = ("grok:grok-4.7|medium", "codex", "agy:gemini-helium|medium")
@@ -4483,17 +4501,16 @@ async def test_a_routed_agy_turn_falls_back_to_grok_then_codex(client, monkeypat
     monkeypatch.setattr(bot_module, "run_codex", codex)
     monkeypatch.setattr(client, "_grok_usable", usable)
     client.config = replace(client.config, model_chain=ROUTED_CHAIN)
-    routed = Resolved("agy", "claude-sonnet-5-5-high", "high")
-    result = await client._answer("q", [], GUILD, USER, routed=routed)
+    plan = on_plan("agy", "claude-sonnet-5-5-high", "high")
+    result = await client._answer("q", [], GUILD, USER, plan=plan)
     assert result.text == "Grok 備援" and grok_spare.calls[0][1] == ("grok-4.7",)
-    # A routed turn keeps its spare's thread; the caller records it under Grok (_routed_memo).
     assert codex.calls == [] and result.thread_id == "t1" and result.via.backend == "grok"
 
     async def grok_down(*_args, **_kw):
         raise BackendUnavailable("grok is out")
 
     monkeypatch.setattr(bot_module.grok, "run_grok", grok_down)
-    result = await client._answer("q", [], GUILD, USER, routed=routed)
+    result = await client._answer("q", [], GUILD, USER, plan=plan)
     assert result.text == "Codex 備援" and len(codex.calls) == 1
 
     client.memory.set_model(GUILD, USER, "agy:gemini-helium|high")
@@ -4520,24 +4537,21 @@ async def test_a_routed_turn_skips_grok_as_a_spare_when_grok_is_not_usable(
     monkeypatch.setattr(bot_module, "run_agy", agy)
     monkeypatch.setattr(client, "_grok_usable", not_now)
     client.config = replace(client.config, model_chain=ROUTED_CHAIN)
-    result = await client._answer("q", [], GUILD, USER, routed=Resolved("codex", "gpt-x", "high"))
+    result = await client._answer("q", [], GUILD, USER, plan=on_plan("codex", "gpt-x", "high"))
     assert result.text == "agy 備援" and grok_spare.calls == []
     assert agy.calls[0][1] == ("gemini-helium-medium",)
 
 
-async def test_a_routed_turn_resumes_only_a_thread_of_its_own_backend(client, backends) -> None:
+async def test_a_routed_turn_resumes_only_a_thread_of_its_own_model(client, backends) -> None:
     # The router may move a conversation from Codex to agy; the Codex thread id must not go to
     # agy (AGENTS.md: a thread id belongs to the backend that created it; Codex on PR #32).
     codex, agy = backends
-    client.threads.remember("k", "codex-thread", plain=False, model="codex:gpt-5.6-luna")
-    client.threads.remember("k2", "agy-thread", plain=False, model="agy:gemini-helium")
-    flash = Resolved("agy", "gemini-helium-low", "low")
-    await client._answer("q", [], GUILD, USER, resume="codex-thread", routed=flash)
-    assert "resume" not in agy.calls[0][2] or agy.calls[0][2]["resume"] == ""
-    await client._answer("q", [], GUILD, USER, resume="agy-thread", routed=flash)
+    flash = on_plan("agy", "gemini-helium-low", "low")
+    await client._answer("q", [], GUILD, USER, talk=talk_on(client, "codex-thread"), plan=flash)
+    assert agy.calls[0][2]["resume"] == ""
+    own = talk_on(client, "agy-thread", "agy:gemini-helium")  # another effort: the same thread
+    await client._answer("q", [], GUILD, USER, talk=own, plan=flash)
     assert agy.calls[1][2]["resume"] == "agy-thread"
-    await client._answer("q", [], GUILD, USER, resume="unknown", routed=flash)
-    assert agy.calls[2][2].get("resume", "") == ""
 
 
 async def test_a_members_own_codex_still_never_falls_into_grok(client, monkeypatch) -> None:
@@ -4625,8 +4639,9 @@ async def test_a_spare_taking_over_mid_recall_gets_the_question_not_just_the_res
     result = await client._answer("週五喝什麼？", [], GUILD, USER)
     assert result.text == "備援答案" and len(calls) == 2
     prompt, _args, kw = agy.calls[0]
-    assert prompt == "週五喝什麼？" and not kw.get("raw") and "resume" not in kw
-    assert "週五聚會喝綠茶" in kw["links"] and kw["memory"]
+    assert prompt == "週五喝什麼？" and not kw.get("raw") and kw["resume"] == ""
+    assert "週五聚會喝綠茶" in kw["work"] and kw["memory"]
+    assert '<search scope="guild" query="綠茶"/>' in kw["work"]  # and what it was asked for
 
 
 async def test_a_summary_fits_discord_and_reads_the_newest_messages(client, monkeypatch) -> None:
@@ -4833,7 +4848,7 @@ def earlier_conversation(client, monkeypatch, tmp_path):
     message(21, bot.id, "第二次回答", reply=20)
     key = bot_module.ThreadStore.key(GUILD, ALLOWED, USER)
     for mid in (12, 21):
-        client.threads.remember(key, "agy-old", mid, model="agy:gemini-helium")
+        client.threads.remember(key, "talk-old", "agy-old", mid)
     monkeypatch.setattr(client, "get_channel", lambda cid: channel if cid == ALLOWED else None)
     return types.SimpleNamespace(
         channel=channel, key=key, message=message, fetched=fetched, saved=saved, image=image
@@ -4849,20 +4864,12 @@ async def test_earlier_reads_original_post_and_image_after_backend_switch(
     codex.replies = ["<earlier/>", "查證結果"]
     kw = {}
     answering = codex
-    if mode in ("fallback", "failed-resume"):
-        for mid in (12, 21):
-            client.threads.remember(scene.key, "codex-old", mid, model="codex")
+    if mode == "failed-resume":
         # FakeBackend returns a fresh id, as when a backend cannot resume the stored one.
-        kw["resume"] = "codex-old"
+        kw["talk"] = talk_on(client, "codex-old")
     if mode == "router-switch":
-        client.threads.remember(
-            scene.key,
-            "codex-new",
-            21,
-            model=f"codex:{client.config.codex_model}",
-            route={"earlier": ["agy-old"]},
-        )
-        kw["routed"] = Resolved("codex", client.config.codex_model, "high")
+        kw["talk"] = talk_on(client, "agy-old", "agy:gemini-helium")
+        kw["plan"] = on_plan("codex", client.config.codex_model, "high")
     elif mode == "fallback":
 
         async def unavailable(*args, **kwargs):
@@ -4896,22 +4903,22 @@ async def test_earlier_uses_the_replied_conversation_and_isolates_member_and_cha
     # A different conversation by this member becomes the latest one in the same channel.
     scene.message(30, USER, "不相干的問題")
     scene.message(31, 123, "不相干的回答", reply=30)
-    client.threads.remember(scene.key, "unrelated", 31)
+    client.threads.remember(scene.key, "talk-unrelated", "unrelated", 31)
     # Another member even shares a backend thread id; the source author must still match.
     scene.message(40, USER + 1, "別人的對話")
     scene.message(41, 123, "別人的回答", reply=40)
     other_key = bot_module.ThreadStore.key(GUILD, ALLOWED, USER + 1)
-    client.threads.remember(other_key, "agy-old", 41)
+    client.threads.remember(other_key, "talk-agy-old", "agy-old", 41)
     # Legacy records have no key; original-author validation remains mandatory for these.
     del client.threads._by_message["41"]["key"]
     foreign_key = bot_module.ThreadStore.key(GUILD, ALLOWED + 1, USER)
-    client.threads.remember(foreign_key, "agy-old", 51)
+    client.threads.remember(foreign_key, "talk-agy-old", "agy-old", 51)
     # A reference to a different channel must not be followed, even if resolved inline.
     question = scene.message(60, USER, "本頻道的問題", reply=99, reply_channel=ALLOWED + 1)
     question.reference.resolved = types.SimpleNamespace(content="跨頻道內容")
     scene.message(61, 123, "本頻道的回答", reply=60)
-    client.threads.remember(scene.key, "agy-old", 61)
-    client.threads.remember(scene.key, "unrelated", 31)
+    client.threads.remember(scene.key, "talk-agy-old", "agy-old", 61)
+    client.threads.remember(scene.key, "talk-unrelated", "unrelated", 31)
     codex, _ = backends
     codex.replies = ["<earlier/>", "找到"]
     result = await client._answer("上面的貼文", [], GUILD, USER, channel_id=ALLOWED, replied_to=21)
@@ -4930,7 +4937,7 @@ async def test_earlier_reads_a_slash_answer_without_a_reference(
     """A slash command's answer replies to no message; recorded for this member, it counts."""
     scene = earlier_conversation
     scene.message(70, 123, "> 斜線指令的問題\n斜線指令的回答")
-    client.threads.remember(scene.key, "agy-old", 70, model="agy:gemini-helium")
+    client.threads.remember(scene.key, "talk-agy-old", "agy-old", 70)
     # Negative control: an answer without a reference that was never recorded for this member.
     scene.message(71, 123, "別處的回答")
     codex, _ = backends
@@ -5006,7 +5013,7 @@ async def test_earlier_gives_the_newest_images_and_the_bots_own(
     made = types.SimpleNamespace(**{**vars(scene.image), "id": 950, "save": save_made})
     scene.message(30, USER, "畫一張")
     scene.message(31, 123, "畫好了", reply=30, attachments=[made])
-    client.threads.remember(scene.key, "agy-old", 31, model="agy:gemini-helium")
+    client.threads.remember(scene.key, "talk-agy-old", "agy-old", 31)
     codex, _ = backends
     codex.replies = ["<earlier/>", "好"]
     await client._answer("剛剛那張圖", [], GUILD, USER, channel_id=ALLOWED)
@@ -5040,7 +5047,7 @@ async def test_earlier_bounds_images_text_and_handles_missing_messages(
     third = types.SimpleNamespace(**{**vars(scene.image), "id": 902})
     scene.message(20, USER, "第二題", attachments=[second, third])
     # Discord may no longer have a stored answer: skip it and still read the older turns.
-    client.threads.remember(scene.key, "agy-old", 100)
+    client.threads.remember(scene.key, "talk-agy-old", "agy-old", 100)
     codex, _ = backends
     codex.replies = ['<earlier turns="99"/>', "完成"]
     result = await client._answer("圖呢", [], GUILD, USER, channel_id=ALLOWED)
@@ -5077,7 +5084,7 @@ async def test_earlier_returns_only_the_last_requested_turns_oldest_first(
         question_id = 100 + i * 2
         scene.message(question_id, USER, f"較早問題-{i}")
         scene.message(question_id + 1, 123, f"較早回答-{i}", reply=question_id)
-        client.threads.remember(scene.key, "agy-old", question_id + 1)
+        client.threads.remember(scene.key, "talk-agy-old", "agy-old", question_id + 1)
     codex, _ = backends
     codex.replies = [tag, "完成"]
     result = await client._answer("繼續", [], GUILD, USER, channel_id=ALLOWED)

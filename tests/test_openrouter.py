@@ -9,7 +9,7 @@ import aiohttp
 import pytest
 
 from discord_codex_bot import openrouter
-from discord_codex_bot.backends import OPENROUTER, parse_choice, resolve
+from discord_codex_bot.backends import OPENROUTER, ThreadLost, parse_choice, resolve
 from discord_codex_bot.codex import BackendError
 from discord_codex_bot.config import Config
 from discord_codex_bot.harvest import transcript
@@ -231,11 +231,11 @@ async def test_run_openrouter_resumes_and_respects_model_capabilities(
         "user",
         "assistant",
     ]
-    # an unknown thread id starts fresh instead of failing
-    third = Session([Response({"choices": [{"message": {"content": "三"}}]})])
+    # an unknown thread id is told to the caller, which has the conversation; nothing is asked
+    third = Session([])
     monkeypatch.setattr(openrouter, "_session", lambda config, timeout, router=None: third)
-    fresh = await run_openrouter("q3", cfg, "a/text:free", resume="or-missing", catalog=catalog)
-    assert not fresh.resumed and fresh.thread_id != "or-missing"
+    with pytest.raises(ThreadLost):
+        await run_openrouter("q3", cfg, "a/text:free", resume="or-missing", catalog=catalog)
 
 
 async def test_run_openrouter_reports_api_errors_with_the_free_model_hint(

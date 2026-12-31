@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 
 from discord_codex_bot import codex
+from discord_codex_bot.backends import ThreadLost
 from discord_codex_bot.codex import (
     FALLBACK_INFO,
     CodexFallbackError,
@@ -353,17 +354,20 @@ async def test_isolated_run_uses_plain_workspace(config: Config, monkeypatch) ->
     assert fake.calls[0]["plain"] is True and fake.calls[0]["isolated"] is True
 
 
-async def test_run_codex_falls_back_to_a_new_thread_when_resume_fails(
-    config: Config, monkeypatch
-) -> None:
-    fake = FakeExec((1, "", "thread not found"), (0, _events("hi", "t-new"), ""))
+async def test_a_thread_codex_cannot_resume_is_a_lost_thread(config: Config, monkeypatch) -> None:
+    """The caller asks again in a new one, with the conversation as text: only it has that."""
+    fake = FakeExec((1, "", "thread not found"))
     monkeypatch.setattr(codex, "_exec", fake)
-    result = await run_codex("q", config, resume="t-old")
-    assert [c["resume"] for c in fake.calls] == ["t-old", ""]
-    assert result.text == "hi" and result.thread_id == "t-new" and result.resumed is False
+    with pytest.raises(ThreadLost, match="thread not found"):
+        await run_codex("q", config, resume="t-old")
+    assert [c["resume"] for c in fake.calls] == ["t-old"]
+    monkeypatch.setattr(codex, "_exec", FakeExec((1, "", "bad settings")))
+    with pytest.raises(RuntimeError, match="bad settings") as failed:  # a new thread: Codex itself
+        await run_codex("q", config)
+    assert not isinstance(failed.value, ThreadLost)
 
 
-async def test_run_codex_recognises_server_overload_from_the_fresh_retry(
+async def test_an_overload_on_a_resumed_thread_is_no_lost_thread(
     config: Config, monkeypatch
 ) -> None:
     overloaded = json.dumps(
@@ -374,11 +378,9 @@ async def test_run_codex_recognises_server_overload_from_the_fresh_retry(
             }
         }
     )
-    fake = FakeExec((1, "", "thread not found"), (1, overloaded, ""))
-    monkeypatch.setattr(codex, "_exec", fake)
+    monkeypatch.setattr(codex, "_exec", FakeExec((1, overloaded, "")))
     with pytest.raises(CodexServerOverloaded, match="at capacity"):
         await run_codex("q", config, resume="t-old")
-    assert [call["resume"] for call in fake.calls] == ["t-old", ""]
 
 
 async def test_run_codex_keeps_the_resumed_thread_id(config: Config, monkeypatch) -> None:

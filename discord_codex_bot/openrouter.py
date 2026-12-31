@@ -16,8 +16,10 @@ from pathlib import Path
 import aiohttp
 
 from . import computer, imagegen
+from .backends import ThreadLost
 from .codex import BackendError, CodexResult, _prompt, output_style
 from .config import Config, local_params
+from .memory import atomic_write
 
 LOGGER = logging.getLogger(__name__)
 RETRY_AFTER_FAILURE_SECONDS = 60
@@ -323,7 +325,8 @@ def _save_transcript(config: Config, thread_id: str, model: str, messages: list[
     path = transcript_path(config, thread_id)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = {"model": model, "at": time.time(), "messages": messages}
-    path.write_text(json.dumps(payload, ensure_ascii=False), "utf-8")
+    # The conversation lives only here: a write that dies part-way must leave the old file.
+    atomic_write(path, json.dumps(payload, ensure_ascii=False))
 
 
 def message_text(content) -> str:
@@ -407,6 +410,7 @@ async def run_router(
     history: str = "",
     entry: str = "",
     recent: str = "",
+    work: str = "",
 ) -> CodexResult:
     """One turn on an OpenAI-compatible router with the same contract as run_codex. The
     conversation lives in a Bot-kept transcript (thread id `<prefix>…`); `resume` replays it,
@@ -430,12 +434,14 @@ async def run_router(
             computer=computer.prompt_note(config),
             entry=entry,
             recent=recent,
+            work=work,
         )
     )
     step = raw  # `raw` is the reply below
     history = load_transcript(config, resume) if resume else []
-    resumed = bool(history)
-    thread_id = resume if resumed else router.thread_prefix + uuid.uuid4().hex[:16]
+    if resume and not history:
+        raise ThreadLost(f"no transcript of {resume}")
+    thread_id = resume or router.thread_prefix + uuid.uuid4().hex[:16]
 
     parts: list[dict] = [{"type": "text", "text": prompt}]
     if images and (info is None or info.image):
@@ -525,7 +531,7 @@ async def run_router(
         ],
     )
     shown = text.strip() + ("\n\n（回答達到長度上限，後面被截斷。）" if truncated else "")
-    return CodexResult(shown, (), None, thread_id, resumed)
+    return CodexResult(shown, (), None, thread_id, bool(resume))
 
 
 def strip_think(text: str, streaming: bool = False) -> str:

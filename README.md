@@ -329,7 +329,7 @@ Codex side. Memory consolidation follows the same rule through
 environment.
 Tracking state and its durable notification outbox live in `CODEX_HOME/tracking.sqlite3` and are
 included in the daily backup through SQLite's online backup API.
-The daily backup also holds memories, router and Grok transcripts, the thread map, reminders, an
+The daily backup also holds memories, router and Grok transcripts, the conversation records, the thread map, reminders, an
 uploaded persona or style (`instructions/`), the harvest ledger, and the emoji and link-cleaning
 databases (`backup.py`).
 
@@ -413,11 +413,12 @@ Codex reports it *inside* its JSONL stream (`codex_error_info: usage_limit_excee
 conditions apart from a crash. The Bot recognises both and answers the rest of the request on
 `CODEX_FALLBACK_MODEL` (default `agy:gemini-helium|medium`, written like a member's stored
 model; empty disables it and the member gets the usual failure message). The reply does not say
-that a spare answered — the member gains nothing from it; `/codex-status` shows the last fallback. That
-thread is not remembered as resumable — a Codex thread id means nothing to another backend —
-except on a turn whose model the Bot picked (routing), which keeps the spare's thread and goes on
-from there. The member's own model choice is untouched; the next request tries Codex again. Background classification and memory jobs use the same fallback while preserving their
-isolated/fresh-run settings. With `MODEL_CHAIN` set, member turns follow `MODEL_CHAIN` instead
+that a spare answered — the member gains nothing from it; `/codex-status` shows the last fallback. The
+spare is given the conversation so far, and Codex gets the spare's turns when it answers again. The
+member's own model choice is untouched; the next request tries Codex again. A Codex run that takes
+longer than `CODEX_TIMEOUT_SECONDS` also goes to the spare. Background classification and memory
+jobs use the same fallback for spent quota and capacity, while preserving their isolated/fresh-run
+settings. With `MODEL_CHAIN` set, member turns follow `MODEL_CHAIN` instead
 (below), and `CODEX_FALLBACK_MODEL` only backs those background jobs (an agy entry only).
 
 Every answered message carries an `<ENTRY>` block, written by the Bot outside `<USER_MESSAGE>`,
@@ -514,20 +515,35 @@ that overrides the member's stored default for one request; on Codex these map t
 forwards any string verbatim, so the Bot only offers this allowlist). `@mention` requests use the
 member's stored effort, else `CODEX_REASONING_EFFORT`.
 
-Follow-up questions keep their context: each answer is a Codex thread, and the Bot resumes it with
-`codex exec resume <thread_id>` when the same member asks again in the same channel within
-`THREAD_TTL_MINUTES`, or when anyone replies to one of the Bot's answers (that exact thread, any
-age). `/codex new:True` or `/codex-reset` starts fresh. The mapping lives in
-`CODEX_HOME/discord_threads.json` and survives restarts; a thread that can no longer be resumed
-falls back to a fresh one. Codex bakes the instruction files (`AGENTS.md`, output style) into a
-thread when it starts and does not re-read them on resume, so every stored thread carries a
-fingerprint of those files; after a rebuild that changes them, old threads are not resumed and
-the next message starts fresh with the new persona/style. The same applies to the workspace a
-thread was started in: turning the persona off or back on switches between the persona and
-persona-free workspaces, so the member's next message starts a new thread rather than
-continuing under the old `AGENTS.md`. This is conversation memory, not
-Codex's background "memories" feature,
-which consolidates asynchronously and is not tied to Discord members.
+Follow-up questions keep their context. A member's question goes on with their latest conversation
+in the same channel within `THREAD_TTL_MINUTES`; a reply to one of the Bot's answers goes on with
+the conversation of that answer, at any age and whoever asks. `/codex new:True` or `/codex-reset`
+starts fresh.
+
+The Bot keeps its own record of every conversation (`talks.py`), one JSON file each in
+`CODEX_HOME/talks/`, written at every step: the question, each request of the model with its result
+(cut to 4,000 characters), the answer and the names of the files. The backends' own threads are a
+cache of it. Each model has at most one thread per conversation; it is resumed with
+`codex exec resume <thread_id>` (`agy --conversation`, or the Bot's transcript for Grok and the
+routers), and the turns it has not seen go into the prompt as `EARLIER_CONVERSATION`. A model without
+a thread gets all of them. The same rule covers a `/codex-model` switch, routing, a spare that takes
+over and the way back, and a thread that can no longer be resumed. The text holds at most
+`GROK_HISTORY_CHARS` characters: questions and answers first, from the latest back, then the steps.
+Turns that did not fit go along with the next request. When a spare takes over in the middle of an
+answer, it also gets the steps of that answer (`WORK_SO_FAR`). An answer that failed, was cancelled
+or was cut off by a restart stays in the record, marked as broken off, so "go on" continues it. A
+picture is recorded by its name only.
+
+`CODEX_HOME/discord_threads.json` maps members and answers to conversations. A conversation that no
+entry names any more is deleted after a day. An entry written before this record existed is read once
+from the backends' transcripts.
+
+Codex bakes the instruction files (`AGENTS.md`, output style) into a thread when it starts and does
+not re-read them on resume, so every stored thread carries a fingerprint of those files and the
+workspace it was started in. After a change of the files, or when a member turns the persona off or
+on, the conversation goes on in a new thread under the new instructions. This is conversation memory,
+not Codex's background "memories" feature, which consolidates asynchronously and is not tied to
+Discord members.
 
 Every question also carries the channel's last 10 messages, whoever wrote them
 (`RECENT_MESSAGES`, `channel_history.py`), so the Bot can follow a conversation it was not part of.
@@ -585,14 +601,15 @@ them current in the generated-data volume, and a copy there takes the place of t
 the same name, so links in `MEMORY.md` reach the refreshed table without a rebuild (see
 [Generated data](#generated-data)).
 
-Finished conversations feed memory too. When a thread can no longer be resumed — its TTL passed,
-the persona/style was rebuilt, or the member used `new:True` / `-reset` — a background pass (every
+Finished conversations feed memory too. When a member leaves a thread — its TTL passed, another
+thread or model went on with the conversation, or the member used `new:True` / `-reset` — a
+background pass (every
 `HARVEST_INTERVAL_MINUTES`) reads its transcript from the Codex session rollout and asks Codex
 (`--output-schema`) for the few things worth remembering about that member next month; each
 becomes a personal note. One-off questions, looked-up facts and the persona itself are skipped.
-The rule is a state, not an event: whatever makes a thread non-resumable (TTL, instruction
-fingerprint, workspace switch, `new:True`, `-reset`, being replaced) makes it a harvest
-candidate, and a switch wakes the pass immediately instead of waiting for the interval. Each
+The rule is a state, not an event: a thread that is not the member's latest one, or whose TTL
+passed, is a harvest candidate, and a switch wakes the pass immediately instead of waiting for the
+interval. Each
 thread is harvested once per retirement — a thread continued afterwards by replying to an old
 answer is harvested again when it retires next. The pass shares
 `CONSOLIDATE_MIN_REMAINING_PERCENT` with the nightly consolidation, and at its default of `0`
@@ -666,8 +683,8 @@ the persona is shared by every allowed guild, so an admin of one changes it for 
 
 Codex reads `AGENTS.md` once when a thread starts and never re-reads it on resume, so every change
 here retires all live threads: the instruction fingerprint moves and no existing thread resumes.
-Members see the next message start a new conversation, and the retired threads are harvested into
-personal memory as usual.
+A member's next message goes on with the conversation in a new thread, and the retired threads are
+harvested into personal memory as usual.
 
 Both files are the operator's own, so neither is in git: copy `persona/AGENTS.example.md` to
 `persona/AGENTS.md` and `config/output-style.example.md` to `config/output-style.md`, or upload
@@ -711,8 +728,8 @@ for every backend; Grok's server-side X search is available to the model. Grok k
 conversation, so the Bot keeps a transcript (`gk-…`) and replays up to `GROK_HISTORY_CHARS`.
 The sidecar takes at most 200,000 characters of prompt, so a longer one is cut before it is sent,
 in this order: the replayed turns (oldest first), the earlier conversation carried over from
-another backend (oldest text first), linked pages, attached files, then memory (each from its
-end). The member's message is never cut; a prompt still too long goes down the chain. Each cut
+another backend (oldest text first), linked pages, attached files, memory (each from its end), then
+the steps already done for this message (oldest first). The member's message is never cut; a prompt still too long goes down the chain. Each cut
 is logged.
 
 When Grok cannot answer, the turn moves down `MODEL_CHAIN` (grok → codex → agy), the same way

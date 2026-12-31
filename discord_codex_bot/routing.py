@@ -48,7 +48,6 @@ DEFAULT_WISH = "codex|high"  # the wish target when routing.json names none
 TYPES = ("chat", "quick", "live-x", "live-web", "text", "code", "reason", "create", "advice")
 BANDS = "LMHX"
 CONTEXT_TURNS = 3  # earlier messages of the member's in recent_context, as in the evaluation
-MAX_EARLIER = 4  # earlier threads of one conversation kept as its replay source
 
 TYPE_CRITERIA = {
     "chat": {
@@ -286,9 +285,7 @@ def _check_cells(table: Table, rows: Sequence[tuple[str, Sequence[str]]]) -> Non
     cell a candidate's strength when the table has candidates, and a real target."""
     for kind, row in rows:
         if any(is_neon(cell) for cell in row) and kind not in table.neon_failed:
-            raise ValueError(
-                f"routing: neon_failed has no stand-in for {kind!r}, which uses Neon"
-            )
+            raise ValueError(f"routing: neon_failed has no stand-in for {kind!r}, which uses Neon")
         if any(is_claude(cell) for cell in row) and kind not in table.claude_failed:
             raise ValueError(
                 f"routing: claude_failed has no stand-in for {kind!r}, which uses Claude"
@@ -418,31 +415,27 @@ def raised(entry: str) -> str:
 @dataclass(frozen=True, slots=True)
 class Route:
     """Where a routed conversation is: the table cell it was sent to (before any quota stand-in),
-    that cell's band and the type that put it there. Kept in the ThreadStore with the thread,
-    with the ids of the conversation's earlier threads on other backends (its replay source)."""
+    that cell's band and the type that put it there. Kept with the conversation (talks.Talk)."""
 
     entry: str
     band: str
     kind: str = ""
-    earlier: tuple[str, ...] = ()
 
     def as_dict(self) -> dict:
         return {
             "entry": self.entry,
             "band": self.band,
             "kind": self.kind,
-            "earlier": list(self.earlier),
         }
 
     @classmethod
     def from_dict(cls, data: object) -> Route | None:
         if not isinstance(data, dict) or data.get("band") not in tuple(BANDS):
             return None
-        entry, kind, earlier = data.get("entry"), data.get("kind", ""), data.get("earlier", [])
+        entry, kind = data.get("entry"), data.get("kind", "")
         if not isinstance(entry, str) or not entry or not isinstance(kind, str):
             return None
-        threads = tuple(str(t) for t in earlier) if isinstance(earlier, list) else ()
-        return cls(raised(entry), str(data["band"]), kind, threads[-MAX_EARLIER:])
+        return cls(raised(entry), str(data["band"]), kind)
 
 
 def decide(table: Table, kind: str, level: str, current: Route | None) -> tuple[Route, str]:
@@ -458,7 +451,7 @@ def decide(table: Table, kind: str, level: str, current: Route | None) -> tuple[
         return current, "kept"
     top = max(level, current.band, key=BANDS.index)
     cell = table.types[kind][BANDS.index(top)]
-    moved = Route(cell, top, kind, current.earlier)
+    moved = Route(cell, top, kind)
     if cell == current.entry:
         return moved, "kept"
     return moved, "harder" if BANDS.index(level) > BANDS.index(current.band) else "type"
@@ -474,16 +467,16 @@ def wish_route(table: Table, current_route: Route | None) -> tuple[Route, str]:
     conversation that is routed by type again later."""
     if current_route is None:
         return Route(table.wish, "M", WISH), WISH
-    band, earlier = current_route.band, current_route.earlier
+    band = current_route.band
     if table.wish == current_route.entry:
-        return Route(table.wish, band, WISH, earlier), "kept"
+        return Route(table.wish, band, WISH), "kept"
     if has_stand_in(table, WISH, current_route.entry):
         floor, strength = table.strength(current_route.entry), table.strength(table.wish)
         if floor is None or strength is None:
-            return Route(current_route.entry, band, WISH, earlier), "wish-unranked"
+            return Route(current_route.entry, band, WISH), "wish-unranked"
         if strength < floor:
-            return Route(current_route.entry, band, WISH, earlier), "wish-weaker"
-    return Route(table.wish, band, WISH, earlier), WISH
+            return Route(current_route.entry, band, WISH), "wish-weaker"
+    return Route(table.wish, band, WISH), WISH
 
 
 def has_stand_in(table: Table, kind: str, target: str) -> bool:
@@ -529,9 +522,9 @@ def pick_route(
         table, kind, current_route.entry
     )
     if keepable and floor is not None and strength is not None and strength < floor:
-        stay = Route(current_route.entry, tabled.band, kind, current_route.earlier)
+        stay = Route(current_route.entry, tabled.band, kind)
         return stay, "pick-weaker"
-    moved = Route(chosen, tabled.band, kind, current_route.earlier)
+    moved = Route(chosen, tabled.band, kind)
     return moved, "kept" if chosen == current_route.entry else reason
 
 

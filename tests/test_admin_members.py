@@ -220,7 +220,7 @@ async def test_remind_add_is_refused_in_a_channel_the_member_cannot_see(bot, ser
 async def test_channel_commands_are_refused_where_the_member_cannot_see(bot, server) -> None:
     where = {"guild": GUILD, "channel": CHANNEL, "user": MEMBER}
     key = ThreadStore.key(GUILD, CHANNEL, MEMBER)
-    bot.threads.remember(key, "t1")
+    bot.threads.remember(key, "talk", "t1")
     task = asyncio.get_running_loop().create_future()
     bot.active[key] = task
     bot.fake_channel.hidden.add(MEMBER)
@@ -341,7 +341,7 @@ async def test_reset_forgets_only_that_members_thread_in_that_channel(bot, serve
     elsewhere = ThreadStore.key(GUILD, 999, MEMBER)
     theirs = ThreadStore.key(GUILD, CHANNEL, FRIEND)
     for number, key in enumerate((mine, elsewhere, theirs)):
-        bot.threads.remember(key, f"t{number}", model="codex:gpt-5.6-luna")
+        bot.threads.remember(key, f"talk{number}", f"t{number}")
     args = {"guild": GUILD, "channel": CHANNEL, "user": MEMBER}
     before = discord.utils.time_snowflake(discord.utils.utcnow())
     assert (await _ok(server, "reset", **args))["reset"] is True
@@ -425,7 +425,7 @@ async def test_status_is_the_members_status_text(bot, server, monkeypatch) -> No
     monkeypatch.setattr(bot.openrouter, "free_models", no_models)
     monkeypatch.setattr(bot.orcarouter, "free_models", no_models)
     bot.memory.set_style(GUILD, MEMBER, "條列")
-    bot.threads.remember(ThreadStore.key(GUILD, CHANNEL, MEMBER), "t1", model="codex:gpt-5.6-luna")
+    bot.threads.remember(ThreadStore.key(GUILD, CHANNEL, MEMBER), "talk", "t1")
 
     text = (await _ok(server, "status", guild=GUILD, user=MEMBER))["text"]
     assert "【你的設定】" in text and "風格：條列" in text and "額度 5h 12%" in text

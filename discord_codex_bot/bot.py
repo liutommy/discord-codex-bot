@@ -12,7 +12,7 @@ import re
 import signal
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from datetime import UTC, timedelta
 from datetime import datetime as _dt
 from pathlib import Path
@@ -41,6 +41,7 @@ from . import (
     routing,
     search,
     tags,
+    talks,
     xsearch,
 )
 from .access import check_access
@@ -73,6 +74,7 @@ from .backends import (
     BackendUnavailable,
     ModelChoice,
     Resolved,
+    ThreadLost,
     choices,
     fallback_chain,
     grok_choice,
@@ -101,7 +103,7 @@ from .consolidate import consolidate_forever, seconds_until
 from .digest import digest_forever
 from .emoji import CUSTOM as CUSTOM_EMOJI
 from .emoji import EmojiStore, backfill_channel, describe_pending
-from .harvest import _quota_ok, harvest_forever, transcript_turns
+from .harvest import _quota_ok, harvest_forever
 from .help import render_guide, render_sheet
 from .imagegen import (
     IMAGE_TAG,
@@ -150,7 +152,7 @@ from .memory import (
     extract_memory_tags,
     extract_read_requests,
 )
-from .openrouter import ROUTERS, Catalog, QueueBusy, offered, run_router, trim_history
+from .openrouter import ROUTERS, Catalog, QueueBusy, offered, run_router
 from .output import DISCORD_MESSAGE_LIMIT, format_reply, split_discord_message, tail, truncate
 from .queue import QueueFullError, SerialQueue
 from .reminders import (
@@ -168,7 +170,7 @@ from .reminders import (
 from .reminders import (
     targets as reminder_targets,
 )
-from .routing import CONTEXT_TURNS, MAX_EARLIER, Route, Table, Verdict
+from .routing import CONTEXT_TURNS, Route, Table, Verdict
 from .summary import (
     DEFAULT_MESSAGES,
     MAX_MESSAGES,
@@ -177,6 +179,7 @@ from .summary import (
     summary_prompt,
     window_label,
 )
+from .talks import Talk, Talks, Thread, Turn
 from .threads import ThreadStore
 from .tracking import (
     CANCEL_TRACK_TAG,
@@ -582,11 +585,7 @@ READS_SPENT = (
     " more will be carried out. Answer with what you have.\n</RESULT>"
 )
 READS_SPENT_MESSAGE = "（⚠️ 沒有整理出答案；請換個問法再問一次。）"
-TAKEN_OVER = (
-    "Another model began this answer and could not go on. YOUR_STEP is what it did and RESULT what"
-    " it got back. Its files are in the VM. Go on from there and do not repeat a finished step."
-)
-# Of what an answer has read so far, for a model that takes it over: the last images and results.
+# Of the work on an answer so far, for a thread that goes on with it: the last images and steps.
 REPLAYED_IMAGES, REPLAYED_CHARS = 4, 100_000
 PING_AFTER_SECONDS = 60.0  # of work: by then the member may have stopped watching
 
@@ -906,14 +905,10 @@ class RoutePlan:
     """The router's pick for one request (DiscordCodexClient._route)."""
 
     target: Resolved
-    value: str  # "<backend>:<model>" that will hold the thread (ThreadStore model)
     route: Route
-    resume: str
-    history: str  # replayed to the target: it does not hold this conversation
-    replay: str  # the same conversation, for a stand-in or spare taking over a resumed turn
-    spares: tuple[Resolved, ...]
-    log: dict
-    no_x: bool  # an X question: say so when something other than Grok answers it
+    spares: tuple[Resolved, ...] = ()  # the router's own stand-ins, ahead of MODEL_CHAIN
+    log: dict = field(default_factory=dict)
+    no_x: bool = False  # an X question: say so when something other than Grok answers it
 
 
 class DiscordCodexClient(discord.Client):
@@ -941,8 +936,9 @@ class DiscordCodexClient(discord.Client):
         self.threads = ThreadStore(
             config.codex_home / "discord_threads.json",
             config.thread_ttl_minutes * 60,
-            instructions_version(config),
         )
+        self.talks = Talks(config.codex_home / "talks", instructions_version(config))
+        self._adopting = asyncio.Lock()
         limits = MemoryLimits(
             config.memory_index_max_lines,
             config.memory_index_max_bytes,
@@ -1979,42 +1975,37 @@ class DiscordCodexClient(discord.Client):
         guild_id: int | None,
         user_id: int,
         effort: str = "",
-        resume: str = "",
+        talk: Talk | None = None,
+        plan: RoutePlan | None = None,
         previews: dict[str, Preview] | None = None,
         on_note: Callable[[str], Awaitable[None]] | None = None,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         channel_id: int | None = None,
-        routed: Resolved | None = None,
-        routed_spares: Sequence[Resolved] = (),
-        history: str = "",
-        spare_history: str = "",
         conversation_channel=None,
         replied_to: int | None = None,
         fresh: bool = False,
         recent: str = "",
         message_id: int | None = None,
         wish: bool = False,
-        earlier_threads: Sequence[str] = (),
         entry: str = "",
     ) -> CodexResult:
         """Run one validated request through the member's backend; always returns text.
         `on_delta` receives the accumulated answer while a backend streams it (agy, routers).
-        `routed` is a target the Bot picked for a member who chose no model: it replaces the
-        member's backend and falls back along the whole chain (see `fallback_chain`), after
-        the router's own stand-ins in `routed_spares`. `history` is the conversation so far,
-        replayed to a backend that did not hold it; `spare_history` is what a spare taking over
-        from the routed target gets instead of the target's thread. The result's `via` is what
-        answered. `conversation_channel` and `replied_to` scope Discord history reads even when
-        the chosen backend cannot resume that conversation; `fresh` suppresses those reads.
-        `recent` is the prompt's RECENT_MESSAGES (`_recent`), "" for none.
-        `wish` opens a wish conversation (the wish command); a later turn is one when the thread
-        it resumes, or an earlier thread of its routed conversation (`earlier_threads`, set when
-        the router moved it to another backend), was marked by a wish-mode answer. `entry` says
-        how the message reached the Bot (`_slash_entry`, `mention_entry`, `REDO_ENTRY`): the
-        prompt's ENTRY block, so the model reads the text as what that way of asking is for."""
-        wish_mode = guild_id is not None and (
-            wish or any(self.wishes.is_wish_thread(thread) for thread in (resume, *earlier_threads))
-        )
+        `talk` is the conversation this goes on with (`_talk`); without one the turn stands
+        alone and nothing of it is kept. `plan` is where the Bot sends the request of a member who
+        chose no model: it replaces the member's backend and falls back along the whole chain (see
+        `fallback_chain`), after the router's own stand-ins. The result's `via` is what answered.
+        `conversation_channel` and `replied_to` scope Discord history reads; `fresh` suppresses
+        them. `recent` is the prompt's RECENT_MESSAGES (`_recent`), "" for none.
+        `wish` opens a wish conversation (the wish command); every later turn of it is one too.
+        `entry` says how the message reached the Bot (`_slash_entry`, `mention_entry`,
+        `REDO_ENTRY`): the prompt's ENTRY block, so the model reads the text as what that way of
+        asking is for."""
+        save = self.talks.save if talk is not None else lambda _: None
+        kept, talk = talk is not None, talk or self.talks.new()
+        wish_mode = guild_id is not None and (wish or self._is_wish(talk))
+        if wish_mode:
+            self.wishes.mark_thread(talk.id, guild_id, user_id)
         if self.emoji is not None and guild_id is not None:
             # `<:name:id>` as the model can read it; never the emoji's image, which would make
             # this an image turn (emoji.py).
@@ -2039,20 +2030,17 @@ class DiscordCodexClient(discord.Client):
         target = resolve(
             choice, effort or split_stored(stored)[1] or self.config.codex_reasoning_effort
         )
-        if routed is not None:
-            target = routed
-            choice = ModelChoice("", "", routed.backend, routed.model)  # only its backend counts
-            if resume and self.threads.backend_of(resume) != routed.backend:
-                # A thread id belongs to the backend that created it: the router moving a
-                # conversation to another backend (or an id the store cannot place) starts over.
-                resume = ""
+        if plan is not None:
+            target = plan.target
+            choice = ModelChoice("", "", target.backend, target.model)  # only its backend counts
+            talk.route = plan.route.as_dict()
         spares = fallback_chain(
             choice,
             self.config.model_chain,
             self.config.codex_model,
             self.config.codex_reasoning_effort,
             self.config.codex_fallback_model,
-            routed=routed is not None,
+            routed=plan is not None,
         )
         if (
             target.backend == GROK
@@ -2064,41 +2052,50 @@ class DiscordCodexClient(discord.Client):
             fallback = self._choice(self.config.default_model)
             if fallback.backend == GROK and grok.cached_model(fallback.family) is not None:
                 target = resolve(fallback, target.effort)
-        if routed is not None:
-            ahead = [*routed_spares, *spares]
+        if plan is not None:
+            ahead = [*plan.spares, *spares]
             spares = [s for i, s in enumerate(ahead) if s != target and s not in ahead[:i]]
-        fell_back = False
         # A routed Grok turn was gated when it was routed (an X question may use the whole
         # weekly quota; anything else got its stand-in there), so only a member's own is here.
-        if routed is None and target.backend == GROK and spares and not await self._grok_usable():
-            # Straight to the next backend: the reserve for X lookups, or the breaker. Still a
-            # fallback: the gk- id is not resumed there, and the spare's thread id is not kept
-            # under the Grok model (Grok would later resume a foreign id and start over).
+        if plan is None and target.backend == GROK and spares and not await self._grok_usable():
+            # Straight to the next backend: the reserve for X lookups, or the breaker.
             LOGGER.info("Skipping Grok for this turn; answering with %s", spares[0].model)
-            target, spares, fell_back = spares[0], spares[1:], True
-        if routed is None:
+            target, spares = spares[0], spares[1:]
+        if plan is None:
             # A member's own model never falls *into* Grok: the weekly quota it would spend is
             # shared with X lookups. A routed turn may (X lookups may use the whole weekly
             # quota, so the reserve is not absolute), but only past the same `_grok_usable`
             # gate the Grok default turn goes through (`next_spare`).
             spares = [spare for spare in spares if spare.backend != GROK]
-        drop_resume = fell_back  # only the caller's id is foreign; later recall rounds chain
-        first: tuple[str, dict] | None = None  # the question as first asked, for a spare
-        results: list[str] = []  # every recall round's results so far, oldest first
-        result_images: list[Path] = []  # and the images they came with
-        # Snapshot before dispatch: even if a spare or a failed resume starts a new backend
-        # thread, <earlier/> still refers to the Discord conversation this request continued.
+        persona_off = self.memory.get_persona_off(guild_id, user_id)
+        style = self.memory.get_style(guild_id, user_id)
+        quoted, asked = split_quoted(prompt)
+        record = Turn(
+            asked,
+            user_id,
+            talks.middle_out(quoted, talks.QUOTED_CHARS),
+            [a.filename for a in attachments],
+        )
+        thread = ""  # of `target`, for this answer
+        told: list[Turn] = []  # the turns that `thread` was given as text, answer and all
+        question: dict = {}  # what every thread gets with the question
+        work: list[str] = []  # the steps of this answer so far, whole, oldest first
+        work_images: list[Path] = []  # and the images they came with
+        # Before this answer is one of them: what <earlier/> refers to.
         earlier_key = ThreadStore.key(guild_id, channel_id, user_id)
         earlier_ids = (
-            self.threads.conversation_messages(
-                earlier_key, replied_to, plain=self.memory.get_persona_off(guild_id, user_id)
-            )
+            self.threads.conversation_messages(earlier_key, replied_to)
             if not fresh and guild_id is not None and channel_id is not None
             else []
         )
         earlier_trusted = self.threads.keyed_answers(earlier_key) if earlier_ids else set()
         channel = self._readable(guild_id, channel_id, conversation_channel)
         bot_id = self.user.id if self.user is not None else 0
+        continued = bool(talk.turns)
+        talk.turns.append(record)
+        if kept and self.threads.start(earlier_key, talk.id):
+            self._wake_harvest()
+        save(talk)
 
         async def next_spare():
             nonlocal spares
@@ -2156,27 +2153,68 @@ class DiscordCodexClient(discord.Client):
                 )
             return await run_codex(text, self.config, effort=via.effort, **kw)
 
-        async def turn(text: str, **kw) -> CodexResult:
-            nonlocal target, fell_back, spares, drop_resume, first
-            kw.setdefault("on_delta", on_delta)
-            if kw.get("raw"):
-                results.append(text.removesuffix(ANSWER_NOW).removesuffix(computer.GO_ON))
-                result_images.extend(kw.get("images", ()))
-            else:
-                first = (text, dict(kw))
-            if drop_resume:
-                kw.pop("resume", None)  # a thread id means nothing to another backend
-                drop_resume = False
+        async def ask() -> CodexResult:
+            """The question to `target`, with what its thread has not seen: earlier turns, and the
+            work on this one so far."""
+            nonlocal thread, told
+            thread = talk.thread(self._value(target), persona_off, self.talks.version)
+            missed = talk.unseen(thread, record)
+            budget = self.config.grok_history_chars
+            # What did not fit, or is not answered yet (now, not when this one is), is told later.
+            told = [t for t in talks.fitting(missed, budget) if t.answer is not None]
+            done = computer.newest(work, REPLAYED_CHARS)
+            if len(done) < len(work):
+                done.insert(0, f"(The first {len(work) - len(done)} steps are left out here.)")
+            LOGGER.info(
+                "Conversation %s turn=%d on %s: thread=%s, %d turns and %d steps as text",
+                talk.id,
+                len(talk.turns),
+                target.model,
+                "resumed" if thread else "new",
+                len(told),
+                len(work),
+            )
+            return await run_on(
+                target,
+                prompt,
+                **question,
+                images=[*images, *work_images[-REPLAYED_IMAGES:]],
+                resume=thread,
+                history=talks.history(missed, budget, talk.overtaken(thread, missed)),
+                work="\n\n".join(done),
+            )
+
+        async def turn(text: str = "", shots: Sequence[Path] = ()) -> CodexResult:
+            """The question; or `text` and `shots`, what the model's last reply gets back, in the
+            same thread. When that thread or its backend is gone, another one is asked."""
+            nonlocal target, thread
+            work_images.extend(shots)
             while True:
                 try:
-                    return await run_on(target, text, **kw)
+                    if text and thread:
+                        result = await run_on(
+                            target,
+                            text,
+                            images=tuple(shots),
+                            resume=thread,
+                            raw=True,
+                            personal_style=style,
+                            plain=persona_off,
+                            on_delta=on_delta,
+                        )
+                    else:
+                        result = await ask()
+                    thread = result.thread_id
+                    return result
+                except ThreadLost as lost:
+                    LOGGER.warning("Thread %s lost (%s); starting a new one", thread, lost)
+                    talk.drop(thread)
+                    thread = ""
                 except BackendUnavailable as unavailable:
                     spare = await next_spare()
                     if spare is None:
                         raise
-                    # Answer on the next backend for the rest of this request. Switching
-                    # mid-request keeps the recall loop's resume ids on one backend, since a
-                    # thread id means nothing to another backend.
+                    # Answer on the next backend for the rest of this request.
                     LOGGER.warning(
                         "%s unavailable (%s: %s); answering with %s",
                         target.backend,
@@ -2184,8 +2222,7 @@ class DiscordCodexClient(discord.Client):
                         unavailable,
                         spare.model,
                     )
-                    failed = target.backend
-                    target, fell_back = spare, True
+                    failed, target, thread = target.backend, spare, ""
                     self._last_fallback = Fallback(time.time(), unavailable, failed, target)
                     if isinstance(unavailable, CodexUnauthorized):
                         # Quota comes back by itself; a lost login does not. Tell the operator
@@ -2195,28 +2232,15 @@ class DiscordCodexClient(discord.Client):
                         await self.alerts.login_lost("Grok", str(unavailable))
                     elif isinstance(unavailable, grok.GrokRefused):
                         await self._grok_refused(unavailable)
-                    if kw.get("raw") and first is not None:
-                        # A recall round is only results and "now answer" for the thread that
-                        # asked; the spare holds none of it. Ask it the whole question again,
-                        # with every result read so far.
-                        text, asked = first
-                        done = computer.newest(results, REPLAYED_CHARS)
-                        if vm.used:
-                            done.insert(0, TAKEN_OVER)
-                        kw = {
-                            **asked,
-                            "on_delta": kw["on_delta"],
-                            "images": [
-                                *asked.get("images", ()),
-                                *result_images[-REPLAYED_IMAGES:],
-                            ],
-                            "links": "\n\n".join(b for b in (asked.get("links"), *done) if b),
-                        }
-                        kw.pop("resume", None)
-                        if spare_history:
-                            kw.setdefault("history", spare_history)
-                    elif kw.pop("resume", None) and spare_history and not kw.get("raw"):
-                        kw.setdefault("history", spare_history)  # the thread stays behind
+
+        def did(said: str, got: str, begun: talks.Step | None = None) -> None:
+            """A step of the answer is done: it counts from now on, whatever happens next."""
+            work.append(talks.step_text(said, got))
+            if begun is None:
+                record.add(said, got)
+            else:
+                begun.gets(got)
+            save(talk)
 
         images: list[Path] = []
         earlier_images: list[Path] = []
@@ -2266,29 +2290,27 @@ class DiscordCodexClient(discord.Client):
                 )
                 if section
             )
-            style = self.memory.get_style(guild_id, user_id)
-            persona_off = self.memory.get_persona_off(guild_id, user_id)
             found = find_urls(prompt, self.config.link_max_urls)
             links, shots = await link_blocks(found, self.config, link_dir, previews)
             images.extend(shots)
             video = await self._understand_videos(found, link_dir, on_note)
             links = "\n\n".join(block for block in (links, video) if block)
-            replay = {"history": history} if history else {}
-            result = await turn(
-                prompt,
-                **replay,
-                images=images,
-                resume=resume,
-                memory=memory,
-                personal_style=style,
-                plain=persona_off,
-                links=links,
-                help=self.help_sheet(),
-                files=files,
-                speaker=user_id,  # shared reply threads: who said it (harvest, digest)
-                entry=entry,
-                recent=recent,
-            )
+            if material := "\n\n".join(block for block in (links, files) if block):
+                record.add("", material, talks.MATERIAL_CHARS)
+                save(talk)
+            question = {
+                "on_delta": on_delta,
+                "memory": memory,
+                "personal_style": style,
+                "plain": persona_off,
+                "links": links,
+                "help": self.help_sheet(),
+                "files": files,
+                "speaker": user_id,  # shared reply threads: who said it (harvest, digest)
+                "entry": entry,
+                "recent": recent,
+            }
+            result = await turn()
             # On-demand reads (search snippets / paged recall): the Bot executes the request and
             # feeds the result back into the same thread, for as many rounds as the model takes.
             # So with the steps in the member's VM.
@@ -2423,14 +2445,23 @@ class DiscordCodexClient(discord.Client):
                         vm.give(path.name, functools.partial(asyncio.to_thread, path.read_bytes))
                         for path in extra
                     ]
+                begun: talks.Step | None = None
                 if step:
+                    # Written down before it runs and after each command: work that is cancelled,
+                    # or cut off by a restart, is neither lost nor done twice.
+                    begun = record.add(result.text, "")
+
+                    def so_far(got: str, begun: talks.Step = begun, before=tuple(blocks)) -> None:
+                        begun.gets(defang("\n\n".join((*before, got, computer.UNFINISHED))))
+                        save(talk)
+
+                    so_far("")
                     began = time.monotonic()
-                    served_step, block, shots = await vm.carry_out(result.text)
+                    served_step, block, shots = await vm.carry_out(result.text, so_far)
                     waited = time.monotonic() - began >= computer.WAIT_SECONDS
                     served |= served_step
                     blocks.append(block)
                     extra.extend(shots)
-                    results.append(f"<YOUR_STEP>\n{result.text}\n</YOUR_STEP>")
                 recalled = "\n\n".join(blocks)
                 this = computer.CHANGING.sub("", f"{result.text}\n{recalled}")
                 if names:  # not part of `this`: the same picture gets another name each time
@@ -2439,24 +2470,13 @@ class DiscordCodexClient(discord.Client):
                 rounds.add(this)
                 unread_rounds = 0 if news else unread_rounds + 1
                 recalled = defang(recalled)  # results are not the member: no USER_MESSAGE in them
-                result = await turn(
-                    recalled + (computer.GO_ON if step else ANSWER_NOW),
-                    images=tuple(extra),
-                    resume=result.thread_id,
-                    raw=True,
-                    personal_style=style,
-                    plain=persona_off,
-                )
+                did(result.text, recalled, begun)
+                result = await turn(recalled + (computer.GO_ON if step else ANSWER_NOW), extra)
             else:
                 if request_only(result.text) or computer.asked(result.text):
                     LOGGER.warning("Unreadable tags guild=%s user=%s", guild_id, user_id)
-                    result = await turn(
-                        READS_SPENT + ANSWER_NOW,
-                        resume=result.thread_id,
-                        raw=True,
-                        personal_style=style,
-                        plain=persona_off,
-                    )
+                    did(result.text, READS_SPENT)
+                    result = await turn(READS_SPENT + ANSWER_NOW)
                     if request_only(result.text) or computer.asked(result.text):
                         result = replace(result, text=READS_SPENT_MESSAGE)
             own = split_quoted(prompt)[1]  # a replied-to message is not the member asking
@@ -2466,7 +2486,7 @@ class DiscordCodexClient(discord.Client):
                 channel_id,
                 user_id,
                 own,
-                result.thread_id,
+                talk.id,
                 wish_mode=wish_mode,
                 message_id=message_id,
             )
@@ -2498,10 +2518,6 @@ class DiscordCodexClient(discord.Client):
                 if retry is not None:
                     if retry.generated_dir not in (None, result.generated_dir):
                         remove_dir(retry.generated_dir)
-                    # A retry that could not resume started a thread holding nothing but the
-                    # correction; the conversation goes on from the original one.
-                    if retry.resumed and retry.thread_id:
-                        result = replace(result, thread_id=retry.thread_id)
                     # Only what is new: a tag already carried out, sent back word for word, is
                     # not done twice (a memory note has no duplicate check of its own).
                     seen = {_spaced(t) for t in action_tags(result.text)}
@@ -2516,7 +2532,7 @@ class DiscordCodexClient(discord.Client):
                         channel_id,
                         user_id,
                         own,
-                        result.thread_id,
+                        talk.id,
                         wish_mode=wish_mode,
                         message_id=message_id,
                     )
@@ -2542,23 +2558,24 @@ class DiscordCodexClient(discord.Client):
                 else:
                     made = [self._keep_for_member(path, generated_dir) for path in made]
             messages = computer.batches([*outgoing, *made], limit) or [()]
-            # A fallback is not announced in the answer: the member gains nothing from it, and
-            # /status shows the last one. The thread id is dropped so nothing tries to resume it
-            # back on Codex.
-            thread_id = "" if fell_back and routed is None else result.thread_id
-            if wish_mode and guild_id is not None:
-                # The id the caller records is the one the next turn resumes; a backend that
-                # starts a new id (a spare, a failed resume, a tag retry) keeps the wish mode.
-                self.wishes.mark_thread(thread_id, guild_id, user_id)
+            text = truncate(text, self.config.max_response_chars) + left_behind
+            record.sent = [path.name for batch in messages for path in batch]
+            talk.finish(
+                record,
+                text,
+                self._value(target),
+                Thread(thread, persona_off, self.talks.version),
+                told,
+            )
             broken_off = False
+            # A fallback is not announced in the answer: the member gains nothing from it, and
+            # /status shows the last one.
             return CodexResult(
-                truncate(text, self.config.max_response_chars) + left_behind,
+                text,
                 messages[0],
                 generated_dir,
-                # A routed turn keeps its spare's thread: the caller records it under the spare
-                # that made it (`_routed_memo`), and the conversation goes on from there.
-                thread_id,
-                result.resumed and not (fell_back and routed is None),
+                thread,
+                continued,
                 via=target,
                 more=tuple(messages[1:]),
                 worked=time.time() - vm.status.began if vm.ready else 0.0,
@@ -2574,6 +2591,8 @@ class DiscordCodexClient(discord.Client):
             prefix = self.config.command_prefix
             return CodexResult(failure_text(target.backend, error, prefix))
         finally:
+            record.answer = record.answer or ""  # none any more: failed or cancelled
+            save(talk)
             for path in (*images, *earlier_images):
                 remove_request_dir(path)
             remove_dir(link_dir)
@@ -3003,14 +3022,11 @@ class DiscordCodexClient(discord.Client):
 
     async def _route(
         self,
-        key: str,
-        replied_to: int | None,
+        talk: Talk,
         guild_id: int | None,
         user_id: int,
         prompt: str,
         attachments: Sequence[discord.Attachment],
-        plain: bool,
-        fresh: bool = False,
         effort: str = "",
         wish: bool = False,
     ) -> RoutePlan | None:
@@ -3023,39 +3039,22 @@ class DiscordCodexClient(discord.Client):
         for the next message. No judgement otherwise — a Jev
         timeout, error, odd answer or low confidence — keeps a routed conversation where it is
         and sends a new one to DEFAULT_MODEL, without retrying Jev. A wish turn (`wish`: the wish
-        command opening one; or a conversation whose threads were marked by a wish-mode answer,
-        as `_answer` tells) is not judged either: it goes to the table's wish target, with Jev
-        off too (`wish_routing`)."""
-        current = None if fresh else self.threads.continued(key, replied_to, plain)
-        unrouted = current is not None and current["route"] is None
-        if unrouted and (guild_id is None or not self.wishes.is_wish_thread(current["thread_id"])):
-            # A thread with no route (a member's own model's, or Jev off) is continued here only
-            # as a wish conversation: one opened before wishes were routed, still marked one.
-            current = None
-        route = Route.from_dict(current["route"]) if current and not unrouted else None
+        command opening one; or a later turn of it, `_is_wish`) is not judged either: it goes to
+        the table's wish target, with Jev off too (`wish_routing`)."""
+        route = Route.from_dict(talk.route)
         if route is not None and self._gone(route.entry):
             # Its model is gone (agy dropped it, or its router was switched off): kept, it would
             # quietly resolve to Codex, or fail on every message, for as long as nothing moved
-            # the conversation. Start over instead.
-            LOGGER.info("Stored route %s is on a retired model; starting over", route.entry)
-            current = route = None
-        if current and route:
-            sources = [*route.earlier, current["thread_id"]]
-        else:
-            # An unrouted wish thread is the conversation's only thread (replayed on a move).
-            sources = [current["thread_id"]] if current and unrouted else []
-        wish_turn = guild_id is not None and (
-            wish or any(self.wishes.is_wish_thread(thread) for thread in sources)
-        )
+            # the conversation. Route it anew instead.
+            LOGGER.info("Stored route %s is on a retired model; routing anew", route.entry)
+            route = None
+        wish_turn = guild_id is not None and (wish or self._is_wish(talk))
         table = self.routing or (self.wish_routing if wish_turn else None)
         if table is None or self._own_model(guild_id, user_id):
             return None
-        turns = await asyncio.to_thread(
-            lambda: [turn for thread in sources for turn in transcript_turns(self.config, thread)]
-        )
         pointed, own = split_quoted(prompt)
         own = own.strip()
-        said = [t.text for t in turns if t.role == "user" and t.speaker in (None, user_id)]
+        said = [t.asked for t in talk.turns if t.speaker in (None, user_id)]
         images = any((a.content_type or "").startswith("image/") for a in attachments)
         if wish_turn:
             # First: a wish conversation stays on its target for an image too (it reads images)
@@ -3164,7 +3163,6 @@ class DiscordCodexClient(discord.Client):
         target = routing.resolved(entry, model)
         if effort:
             target = resolve(routing.choice_of(entry, model), effort)
-        value = routing.choice_of(entry, model).value
         spares: list[Resolved] = []
         if target.backend == GROK and kind == "live-x":
             spares.append(routing.resolved(table.live_x_without_grok, model))
@@ -3187,29 +3185,12 @@ class DiscordCodexClient(discord.Client):
         # _answer drops repeats.
         if image_turn:
             spares.extend(routing.resolved(spare, model) for spare in table.image[1:])
-        replay = ""
-        if turns:
-            # Another backend gets the conversation replayed, defanged by the prompt builder like
-            # every other block; the earlier thread ids stay listed so a later move replays all
-            # of it. A resumed turn keeps it too, for a stand-in that answers if its model fails.
-            messages = [{"role": t.role, "content": t.text} for t in turns]
-            replay = grok.render_history(trim_history(messages, self.config.grok_history_chars))
-        resume = current["thread_id"] if current and current["model"] == value else ""
-        history = "" if resume else replay
-        earlier = route.earlier
-        if current and not resume:
-            earlier = (*route.earlier, current["thread_id"])[-MAX_EARLIER:]
-        stored = Route(route.entry, route.band, route.kind, earlier)
         return RoutePlan(
             target=target,
-            value=value,
-            route=stored,
-            resume=resume,
-            history=history,
-            replay=replay,
+            route=route,
             spares=tuple(spares),
             log={
-                "key": key,
+                "talk": talk.id,
                 "turn": len(said) + 1,
                 "status": verdict.status,
                 "type": verdict.kind,
@@ -3226,7 +3207,6 @@ class DiscordCodexClient(discord.Client):
                 "pick_cell": picked.entry if picked else None,
                 "jev_pick": self.config.jev_pick,
                 "degraded": degraded,
-                "replayed": bool(history),
                 "jev_ms": verdict.ms,
                 "input_tokens": verdict.input_tokens,
                 "text": own,
@@ -3242,23 +3222,41 @@ class DiscordCodexClient(discord.Client):
             no_x=kind == "live-x" and not image_turn,
         )
 
-    def _routed_memo(
-        self, route_plan: RoutePlan | None, result: CodexResult, model: str
-    ) -> tuple[str, Route | None]:
-        """(ThreadStore model, route) to record a request's thread under. A routed thread is
-        recorded under the backend that made it: the target, or the spare that answered for it
-        (then the target's own thread, if this turn resumed one, joins the replay sources)."""
-        if route_plan is None:
-            return model, None
-        via, target = result.via, route_plan.target
-        if via is None or (via.backend, via.model) == (target.backend, target.model):
-            return route_plan.value, route_plan.route
-        value = parse_choice(f"{via.backend}:{via.model}", self.config.codex_model).value
-        route = route_plan.route
-        if route_plan.resume:
-            earlier = (*route.earlier, route_plan.resume)[-MAX_EARLIER:]
-            route = Route(route.entry, route.band, route.kind, earlier)
-        return value, route
+    async def _talk(self, key: str, replied_to: int | None = None, new_at: int = 0) -> Talk:
+        """The conversation that a request goes on with: that of the Bot's answer it replies to,
+        else the member's latest one here. A new one when there is none, or with `new_at`, the id
+        of a request to start over: what was said before it is then no context any more."""
+        self.talks.prune(self.threads.talks())
+        if new_at:
+            if self.threads.forget(key, new_at):
+                self._wake_harvest()
+            return self.talks.new()
+        entry = self.threads.find(key, replied_to)
+        if entry is None:
+            return self.talks.new()
+        talk = self.talks.open(str(entry.get("talk") or ""))
+        if talk is not None:
+            return talk
+        async with self._adopting:  # two requests at once would each make a record of it
+            entry = self.threads.find(key, replied_to) or entry
+            talk = self.talks.open(str(entry.get("talk") or ""))
+            if talk is None:
+                talk = await asyncio.to_thread(self.talks.adopt, self.config, entry)
+                self.talks.save(talk)  # before anything points to it
+                self.threads.adopted(str(entry.get("thread_id") or ""), talk.id)
+        return talk
+
+    def _is_wish(self, talk: Talk) -> bool:
+        """Whether the wish command opened this conversation (marked by a thread's id before the
+        Bot kept its own record)."""
+        ids = (talk.id, *(thread.id for thread in talk.threads.values()))
+        return any(self.wishes.is_wish_thread(marked) for marked in ids)
+
+    def _value(self, target: Resolved) -> str:
+        """The "<backend>:<family>" of what answers: a conversation has one thread for each."""
+        value = f"{target.backend}:{target.model}"
+        choice = parse_choice(value, self.config.codex_model)
+        return choice.value if choice.backend == target.backend else value
 
     def _slash_tag(
         self, route_plan: RoutePlan | None, result: CodexResult, model: str, effort: str
@@ -3270,21 +3268,6 @@ class DiscordCodexClient(discord.Client):
         target = result.via or resolve(self._choice(model), effort)
         shown = self._effort_label(target)
         return shown if target.backend == CODEX else f"{target.model} · {shown}"
-
-    @staticmethod
-    def _routed_kw(route_plan: RoutePlan | None) -> dict:
-        """_answer's routing arguments for a routed request; none for a member's own model."""
-        if route_plan is None:
-            return {}
-        return {
-            "routed": route_plan.target,
-            "routed_spares": route_plan.spares,
-            "history": route_plan.history,
-            "spare_history": route_plan.replay,
-            # A move to another backend resumes nothing; the conversation's earlier threads
-            # still tell whether it is a wish conversation.
-            "earlier_threads": route_plan.route.earlier,
-        }
 
     def _log_route(self, route_plan: RoutePlan, result: CodexResult) -> None:
         """One structured line per routed message. It carries the member's text (nothing private
@@ -3325,26 +3308,13 @@ class DiscordCodexClient(discord.Client):
             text += f"\n\n{NO_X_NOTE}"
         return f"{text}\n-# 自動選擇：{self._via_label(result.via)}"
 
-    def _remember(
-        self,
-        key: str,
-        thread_id: str,
-        message_id: int | None,
-        plain: bool,
-        model: str,
-        route: Route | None = None,
-    ) -> None:
-        """Record the thread; a switch retires the old one, so harvest it without waiting."""
-        switched = self.threads.switched(key, thread_id)
-        self.threads.remember(
-            key,
-            thread_id,
-            message_id,
-            plain=plain,
-            model=model,
-            route=route.as_dict() if route else None,
-        )
-        if switched and hasattr(self, "_harvest_wakeup"):
+    def _remember(self, key: str, talk: Talk, thread_id: str, message_id: int | None) -> None:
+        """Links the answer to its conversation; a thread left behind is harvested at once."""
+        if self.threads.remember(key, talk.id, thread_id, message_id):
+            self._wake_harvest()
+
+    def _wake_harvest(self) -> None:
+        if hasattr(self, "_harvest_wakeup"):
             self._harvest_wakeup.set()
 
     @classmethod
@@ -3524,14 +3494,9 @@ class DiscordCodexClient(discord.Client):
         await interaction.response.defer(thinking=True)
         # 🔁 continues the conversation the original answer came from: the member is asking for
         # another attempt at that question, not a stranger's take on it with the context stripped.
-        # The answer's own message id is the link; if that thread is no longer resumable (TTL,
-        # style or model change) fall back to the member's current thread here, then to none.
+        # The answer's own message id is the link; without one, the member's latest conversation.
         key = ThreadStore.key(interaction.guild_id, interaction.channel_id, user_id)
-        plain = self.memory.get_persona_off(interaction.guild_id, user_id)
-        model = self._model(interaction.guild_id, user_id)
-        resume = self.threads.by_message(
-            getattr(interaction.message, "id", None), plain=plain, model=model
-        ) or self.threads.current(key, plain=plain, model=model)
+        talk = await self._talk(key, getattr(interaction.message, "id", None))
         # The member's own words are not always the whole question: asking by replying to someone
         # else's message folds what they pointed at into the prompt (on_message does this), and a
         # video link usually lives *there*, not in their text. Rebuild it the same way, or the
@@ -3559,22 +3524,12 @@ class DiscordCodexClient(discord.Client):
         )
         if asked is not None:
             previews = await self._previews(asked, pointed)
-        routed = await self._route(
-            key,
-            getattr(interaction.message, "id", None),
-            interaction.guild_id,
-            user_id,
-            prompt,
-            [],
-            plain,
-        )
-        if routed is not None:
-            resume = routed.resume
+        routed = await self._route(talk, interaction.guild_id, user_id, prompt, [])
         LOGGER.info(
-            "Button redo guild=%s user=%s resume=%s quoted=%s",
+            "Button redo guild=%s user=%s turns=%d quoted=%s",
             interaction.guild_id,
             user_id,
-            bool(resume),
+            len(talk.turns),
             pointed is not None,
         )
         # The deferred "thinking" response would hang past the interaction's lifetime.
@@ -3590,7 +3545,8 @@ class DiscordCodexClient(discord.Client):
                     [],
                     interaction.guild_id,
                     user_id,
-                    resume=resume,
+                    talk=talk,
+                    plan=routed,
                     on_note=on_note,
                     on_delta=on_delta,
                     channel_id=interaction.channel_id,
@@ -3599,7 +3555,6 @@ class DiscordCodexClient(discord.Client):
                     recent=recent,
                     previews=previews,
                     entry=REDO_ENTRY,
-                    **self._routed_kw(routed),
                 ),
             )
         finally:
@@ -3619,13 +3574,7 @@ class DiscordCodexClient(discord.Client):
             user_id,
         )
         # Link the redo answer too, so replying to *it* continues the same thread.
-        self._remember(
-            key,
-            result.thread_id,
-            getattr(sent, "id", None),
-            plain,
-            *self._routed_memo(routed, result, model),
-        )
+        self._remember(key, talk, result.thread_id, getattr(sent, "id", None))
 
     async def send_answer(self, destination, prompt: str, result, guild_id, user_id):
         """Post an answer (with its buttons) through any `.send`-able destination — used by the
@@ -3693,7 +3642,6 @@ class DiscordCodexClient(discord.Client):
                 [],
                 interaction.guild_id,
                 interaction.user.id,
-                resume="",
                 on_delta=on_delta,
                 entry=entry,
             ),
@@ -5044,11 +4992,12 @@ class DiscordCodexClient(discord.Client):
         return "\n".join(lines)
 
     async def _apply_instructions(self) -> None:
-        """Rebuild the Codex working directories and retire every live thread. Codex reads
+        """Rebuild the Codex working directories and leave every thread behind. Codex reads
         AGENTS.md once when a thread starts and never again on resume, so without this the old
-        persona would answer in every conversation that is still inside its TTL."""
+        persona would answer in every conversation that is still inside its TTL. Conversations go
+        on, in new threads."""
         await asyncio.to_thread(instructions.compose_workspaces, self.config)
-        self.threads.set_version(instructions_version(self.config))
+        self.talks.version = instructions_version(self.config)
 
     @app_commands.describe(action="查詢、上傳，或把人設／輸出風格還原成 image 內的預設")
     @app_commands.choices(action=INSTRUCTION_CHOICES)
@@ -5095,7 +5044,7 @@ class DiscordCodexClient(discord.Client):
                 await self._apply_instructions()
         label = instructions.LABELS[kind]
         head = (
-            f"{label}已還原成 image 預設，所有對話串重新開始。"
+            f"{label}已還原成 image 預設，進行中的對話從下一則開始套用。"
             if removed
             else f"{label}本來就是 image 預設，沒有東西要還原。"
         )
@@ -5113,7 +5062,7 @@ class DiscordCodexClient(discord.Client):
                 LOGGER.info("instructions uploaded kind=%s chars=%d by=%s", kind, len(text), who)
             await self._apply_instructions()
         names = "、".join(instructions.LABELS[kind] for kind in uploads)
-        lines = [f"已更新 {names}，所有對話串重新開始。", self._instructions_status()]
+        lines = [f"已更新 {names}，進行中的對話從下一則開始套用。", self._instructions_status()]
         if kept:
             lines.append("備份：" + "、".join(path.name for path in kept))
         return "\n".join(lines)
@@ -5199,26 +5148,20 @@ class DiscordCodexClient(discord.Client):
 
         key = ThreadStore.key(guild_id, channel_id, user_id)
         entry = self.threads.live_entry(key)
-        routed = self.threads.routed(key, None, persona_off) if auto else None
-        if routed is not None and entry is not None:
-            minutes = max(0, int((time.time() - float(entry["at"])) // 60))
-            thread_line = (
-                f"續接：會接續 {minutes} 分鐘前的對話（目前用 "
-                f"{self._choice(routed['model']).label}，更難的問題會換更強的模型）"
-                f"；/{self.config.command_prefix} 的 new 可重來"
-            )
-        elif entry is None:
+        if entry is None:
             thread_line = "續接：無，下一句會新開對話"
         else:
             minutes = max(0, int((time.time() - float(entry["at"])) // 60))
-            previous = self._choice(str(entry.get("model", ""))).label
-            if self.threads.current(key, plain=persona_off, model=chosen.value):
-                thread_line = (
-                    f"續接：會接續 {minutes} 分鐘前的對話（{previous}）"
-                    f"；/{self.config.command_prefix} 的 new 可重來"
-                )
-            else:
-                thread_line = f"續接：{minutes} 分鐘前的對話是 {previous}／另一種風格，下一句會新開"
+            talk = self.talks.open(str(entry.get("talk") or ""))
+            route = Route.from_dict(talk.route) if talk is not None and auto else None
+            now_on = "，換模型也接得上"
+            if route is not None:
+                label = self._via_label(routing.resolved(route.entry, self.config.codex_model))
+                now_on = f"（目前用 {label}，更難的問題會換更強的模型）"
+            thread_line = (
+                f"續接：會接續 {minutes} 分鐘前的對話{now_on}"
+                f"；/{self.config.command_prefix} 的 new 可重來"
+            )
 
         def scope_line(label: str, scope: str, owner: int | None, limit: int) -> str:
             shown = len(self.memory.entries(scope, guild_id, owner))
@@ -5759,10 +5702,9 @@ class DiscordCodexClient(discord.Client):
         # Unset means the member's own /model effort (or DEFAULT_MODEL's), not Codex's default.
         effort_value = effort or self._member_effort(interaction.guild_id, interaction.user.id)
         key = ThreadStore.key(interaction.guild_id, interaction.channel_id, interaction.user.id)
-        plain = self.memory.get_persona_off(interaction.guild_id, interaction.user.id)
         model = self._model(interaction.guild_id, interaction.user.id)
-        resume = "" if new else self.threads.current(key, plain=plain, model=model)
         await interaction.response.defer(thinking=True)
+        talk = await self._talk(key, new_at=interaction.id if new else 0)
         recent = ""
         if not new:
             recent = await self._recent(
@@ -5775,19 +5717,14 @@ class DiscordCodexClient(discord.Client):
         # An effort given here is the member's for this message: the conversation stays on its
         # model (no Jev, no move) and only the effort changes.
         routed = await self._route(
-            key,
-            None,
+            talk,
             interaction.guild_id,
             interaction.user.id,
             prompt,
             attachments,
-            plain,
-            fresh=new,
             effort=effort,
             wish=wish,
         )
-        if routed is not None:
-            resume = routed.resume
 
         placeholder = SlashPlaceholder(interaction, follow=computer.enabled(self.config))
         late = asyncio.create_task(placeholder.retire_when_late())
@@ -5802,7 +5739,8 @@ class DiscordCodexClient(discord.Client):
                     interaction.guild_id,
                     interaction.user.id,
                     effort_value,
-                    resume,
+                    talk,
+                    routed,
                     on_note=on_note,
                     on_delta=on_delta,
                     channel_id=interaction.channel_id,
@@ -5811,7 +5749,6 @@ class DiscordCodexClient(discord.Client):
                     fresh=new,
                     wish=wish,
                     entry=entry,
-                    **self._routed_kw(routed),
                 ),
             )
         finally:
@@ -5870,13 +5807,7 @@ class DiscordCodexClient(discord.Client):
                 pass
         finally:
             remove_dir(result.generated_dir)
-        self._remember(
-            key,
-            result.thread_id,
-            sent_id,
-            plain,
-            *self._routed_memo(routed, result, model),
-        )
+        self._remember(key, talk, result.thread_id, sent_id)
         # channel too: a watch is created in whichever channel the member spoke in, and without
         # it a request cannot be traced back to where its side effects landed.
         LOGGER.info(
@@ -5943,15 +5874,11 @@ class DiscordCodexClient(discord.Client):
         previews = await self._previews(message, quoted)
         entry = mention_entry(message.reference is not None, quoted is not None, folded)
 
-        # Replying to one of the Bot's answers continues that exact thread; otherwise the member's
-        # most recent thread in this channel (within the TTL) is continued.
+        # Replying to one of the Bot's answers continues that conversation; otherwise the member's
+        # most recent one in this channel (within the TTL) is continued.
         key = ThreadStore.key(guild_id, message.channel.id, message.author.id)
-        plain = self.memory.get_persona_off(guild_id, message.author.id)
-        model = self._model(guild_id, message.author.id)
         replied_to = message.reference.message_id if message.reference else None
-        resume = self.threads.by_message(
-            replied_to, plain=plain, model=model
-        ) or self.threads.current(key, plain=plain, model=model)
+        talk = await self._talk(key, replied_to)
         placeholder: list[discord.Message] = []
 
         async def show(text: str, view) -> None:
@@ -5964,11 +5891,7 @@ class DiscordCodexClient(discord.Client):
                 pass
 
         async with message.channel.typing():
-            routed = await self._route(
-                key, replied_to, guild_id, message.author.id, prompt, attachments, plain
-            )
-            if routed is not None:
-                resume = routed.resume
+            routed = await self._route(talk, guild_id, message.author.id, prompt, attachments)
             result = await self._run_tracked(
                 key,
                 message.author.id,
@@ -5978,7 +5901,8 @@ class DiscordCodexClient(discord.Client):
                     attachments,
                     guild_id,
                     message.author.id,
-                    resume=resume,
+                    talk=talk,
+                    plan=routed,
                     previews=previews,
                     on_note=on_note,
                     on_delta=on_delta,
@@ -5988,7 +5912,6 @@ class DiscordCodexClient(discord.Client):
                     recent=recent,
                     replied_to=replied_to,
                     entry=entry,
-                    **self._routed_kw(routed),
                 ),
             )
         if result is None:
@@ -6020,13 +5943,7 @@ class DiscordCodexClient(discord.Client):
                 pass
         finally:
             remove_dir(result.generated_dir)
-        self._remember(
-            key,
-            result.thread_id,
-            sent_id,
-            plain,
-            *self._routed_memo(routed, result, model),
-        )
+        self._remember(key, talk, result.thread_id, sent_id)
         LOGGER.info(
             "Completed @mention guild=%s channel=%s user=%s",
             message.guild.id,

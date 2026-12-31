@@ -71,11 +71,11 @@ async def test_harvest_adds_notes_to_the_member_scope(tmp_path: Path, config: Co
 
 
 def test_thread_store_yields_expired_replaced_and_reset_threads_once(tmp_path: Path) -> None:
-    store = ThreadStore(tmp_path / "threads.json", ttl_seconds=60, version="v1")
+    store = ThreadStore(tmp_path / "threads.json", ttl_seconds=60)
     key = ThreadStore.key(1, 2, 3)
-    store.remember(key, "a")
+    store.remember(key, "talk", "a")
     assert store.harvest_candidates() == []
-    store.remember(key, "b")  # replaced -> a is pending
+    store.remember(key, "talk", "b")  # replaced -> a is pending
     assert store.harvest_candidates() == [(key, "a")]
     import time
 
@@ -86,9 +86,9 @@ def test_thread_store_yields_expired_replaced_and_reset_threads_once(tmp_path: P
     assert store.harvest_candidates(now=later) == []
     store.forget(key)  # already harvested -> nothing new
     assert store.harvest_candidates() == []
-    store.remember(key, "c")
+    store.remember(key, "talk", "c")
     assert store.forget(key) and store.harvest_candidates() == [(key, "c")]
-    reloaded = ThreadStore(tmp_path / "threads.json", ttl_seconds=60, version="v1")
+    reloaded = ThreadStore(tmp_path / "threads.json", ttl_seconds=60)
     assert reloaded.harvest_candidates() == [(key, "c")]
 
 
@@ -143,13 +143,11 @@ def test_agy_transcript_keeps_user_messages_and_planner_answers(
     assert transcript(config, "conv-1") == "後輩：抹茶呢"  # tail only
 
 
-def _pending_thread(tmp_path: Path, config: Config, thread_id: str) -> ThreadStore:
-    from discord_codex_bot.bot import instructions_version
-
-    threads = ThreadStore(tmp_path / "discord_threads.json", 3600, instructions_version(config))
+def _pending_thread(tmp_path: Path, thread_id: str) -> ThreadStore:
+    threads = ThreadStore(tmp_path / "discord_threads.json", 3600)
     key = ThreadStore.key(1, 2, 3)
-    threads.remember(key, thread_id)
-    threads.remember(key, "live")  # replaces -> thread_id is pending
+    threads.remember(key, "talk", thread_id)
+    threads.remember(key, "talk", "live")  # replaces -> thread_id is pending
     return threads
 
 
@@ -164,7 +162,7 @@ async def test_run_once_harvests_pending_threads_and_reports(
     monkeypatch.setattr(harvest, "query_rate_limits", enough)
     monkeypatch.setattr(harvest, "codex_runner", lambda cfg: _one_note)
     assert await run_once(config) == "nothing to harvest"
-    _pending_thread(tmp_path, config, "t1")
+    _pending_thread(tmp_path, "t1")
     _rollout(tmp_path, "t1")
     assert await run_once(config) == "t1 1:2:3: 1 notes"
     store = MemoryStore(tmp_path / "memory", LIMITS)
@@ -176,7 +174,7 @@ async def test_run_once_gate_and_failure_reporting(
     tmp_path: Path, config: Config, monkeypatch
 ) -> None:
     config = replace(config, codex_home=tmp_path)
-    _pending_thread(tmp_path, config, "t1")
+    _pending_thread(tmp_path, "t1")
     _rollout(tmp_path, "t1")
 
     async def low(_config):
@@ -199,10 +197,10 @@ async def test_harvest_forever_wakes_on_the_event(
     tmp_path: Path, config: Config, monkeypatch
 ) -> None:
     config = replace(config, codex_home=tmp_path, harvest_interval_minutes=10_000)
-    threads = ThreadStore(tmp_path / "threads.json", 3600, "v1")
+    threads = ThreadStore(tmp_path / "threads.json", 3600)
     key = ThreadStore.key(1, 2, 3)
-    threads.remember(key, "t1")
-    threads.remember(key, "live")
+    threads.remember(key, "talk", "t1")
+    threads.remember(key, "talk", "live")
     _rollout(tmp_path, "t1")
     store = MemoryStore(tmp_path / "memory", LIMITS)
     monkeypatch.setattr(harvest, "codex_runner", lambda cfg: _one_note)
@@ -233,10 +231,10 @@ async def test_harvest_forever_skips_when_quota_is_low(
     tmp_path: Path, config: Config, monkeypatch
 ) -> None:
     config = replace(config, codex_home=tmp_path, harvest_interval_minutes=10_000)
-    threads = ThreadStore(tmp_path / "threads.json", 3600, "v1")
+    threads = ThreadStore(tmp_path / "threads.json", 3600)
     key = ThreadStore.key(1, 2, 3)
-    threads.remember(key, "t1")
-    threads.remember(key, "live")
+    threads.remember(key, "talk", "t1")
+    threads.remember(key, "talk", "live")
 
     async def no_quota(_config):
         return False
@@ -699,25 +697,25 @@ async def test_a_legacy_thread_reached_by_two_members_is_not_harvested_personall
     config = replace(config, codex_home=tmp_path)
     _rollout(tmp_path, "t1")
     store = MemoryStore(tmp_path / "memory", LIMITS)
-    threads = ThreadStore(tmp_path / "threads.json", 3600, "v1")
+    threads = ThreadStore(tmp_path / "threads.json", 3600)
     a, b = ThreadStore.key(1, 2, A), ThreadStore.key(1, 2, B)
-    threads.remember(a, "t1")
-    threads.remember(b, "t1")
-    threads.remember(a, "t2")  # A moves on: t1 is pending for A, still current for B
+    threads.remember(a, "talk", "t1")
+    threads.remember(b, "talk", "t1")
+    threads.remember(a, "talk", "t2")  # A moves on: t1 is pending for A, still current for B
 
     async def never(prompt: str) -> str:
         raise AssertionError("an unattributable thread must not reach the model")
 
     assert await _harvest_one(threads, store, config, a, "t1", never) == f"t1 {a}: 0 notes"
     # A's pending entry is gone now; the ledger still remembers A was on t1.
-    threads.remember(b, "t3")
+    threads.remember(b, "talk", "t3")
     assert threads.keys_for("t1") == {b}
     assert await _harvest_one(threads, store, config, b, "t1", never) == f"t1 {b}: 0 notes"
     assert store.guild_ids() == [] and threads.harvest_candidates() == []
 
     # Regression: a legacy thread only one member was ever on still harvests as before.
     _rollout(tmp_path, "t9")
-    threads.remember(ThreadStore.key(1, 2, 5), "t9")
+    threads.remember(ThreadStore.key(1, 2, 5), "talk", "t9")
     assert (
         await _harvest_one(threads, store, config, "1:2:5", "t9", _one_note) == "t9 1:2:5: 1 notes"
     )
