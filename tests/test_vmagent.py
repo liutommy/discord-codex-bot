@@ -437,6 +437,38 @@ async def test_recovery_does_not_end_the_vm_of_a_new_task(manager, config, monke
     assert message.edits[-1][0].startswith("✅")
 
 
+async def test_a_vm_that_did_not_stop_after_a_restart_is_tried_again(
+    manager, config, monkeypatch
+) -> None:
+    (config.codex_home / "agent-tasks.json").write_text(json.dumps({"5": [77, 88]}))
+    tasks = vmagent.AgentTasks(config, Model("ok", "ok"))
+    post, down = manager.post, [True]
+
+    async def relay(vm, name, fields):
+        if down[0] and vm.member == "5":
+            raise aiohttp.ClientConnectionError
+        return await post(vm, name, fields)
+
+    monkeypatch.setattr(vmagent.VM, "_post", relay)
+    channel = SimpleNamespace(get_partial_message=lambda id: Message(None))
+    await tasks.after_restart(SimpleNamespace(get_channel=lambda id: channel))
+    assert json.loads(tasks.path.read_text() or "{}") == {"5": [77, 88]}
+
+    async def run(member):
+        message = Message(Channel())
+
+        async def announce():
+            return message
+
+        await tasks.start(vmagent.Assignment(member, "t"), announce, None)
+        return message.edits[-1][0]
+
+    assert (await run(6)).startswith("✅")  # the VM of somebody else is no reason to fail
+    assert (await run(5)).startswith("❌") and not manager.named("stop")
+    down[0] = False
+    assert (await run(5)).startswith("✅") and len(manager.named("stop")) == 1
+
+
 async def test_a_command_whose_start_got_no_answer_is_not_sent_again(
     manager, config, monkeypatch
 ) -> None:

@@ -510,7 +510,7 @@ class AgentTasks:
         end = "❌ 任務失敗。請通知 Bot 管理者查看 container log。"
         try:
             async with self.slots:
-                await self._end_left_vms()
+                await self._end_left_vms(str(job.member))
                 status.begin()
                 chat = Chat(models(self.config), self.ask)
                 try:
@@ -567,12 +567,19 @@ class AgentTasks:
         except (OSError, ValueError):
             return {}
 
-    async def _end_left_vms(self) -> None:
+    async def _end_left_vms(self, needed: str = "") -> None:
+        """Fails only for the VM of the `needed` member. One that did not stop is tried again
+        before the next task."""
         async with self.ending:
             for member in tuple(self.left_vms):
-                with contextlib.suppress(VMError):
+                try:
                     await VM(self.config, int(member)).call("stop")
-                self.left_vms.discard(member)
+                except VMError as error:
+                    LOGGER.warning("Agent VM still up member=%s: %s", member, error)
+                    if member == needed:
+                        raise
+                else:
+                    self.left_vms.discard(member)
 
     async def after_restart(self, client) -> None:
         """Ends the VMs of the tasks that the last process left, and tells their members."""
@@ -581,5 +588,6 @@ class AgentTasks:
             with contextlib.suppress(discord.HTTPException):
                 channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
                 await channel.get_partial_message(message_id).edit(content=INTERRUPTED, view=None)
-            del self.left[member]
-            self._save()
+            if member not in self.left_vms:
+                del self.left[member]
+                self._save()
