@@ -197,6 +197,21 @@ async def test_two_requests_in_turn_are_no_news_either(manager, ask) -> None:
     assert len(model.asked) <= 6 + computer.MAX_BROKEN
 
 
+async def test_the_same_page_with_its_picture_is_no_news(
+    manager, ask, monkeypatch, tmp_path
+) -> None:
+    async def page(url, config, into, render):
+        into.mkdir(parents=True, exist_ok=True)
+        (into / "page.jpg").write_bytes(b"\xff\xd8\xff")
+        return "text", [into / "page.jpg"]
+
+    monkeypatch.setattr(bot_module, "fetch_or_render", page)
+    model = Model(*['<fetch url="https://example.com/" render="1"/>'] * 40, "still at it")
+    assert (await ask(model)).text == bot_module.READS_SPENT_MESSAGE
+    assert len(model.asked) <= 4 + computer.MAX_BROKEN
+    assert "/work/in/page.jpg" in model.asked[1][0]
+
+
 @pytest.mark.parametrize("what_changes", ["output", "time"])
 async def test_a_model_may_wait_with_the_same_command(
     manager, ask, monkeypatch, what_changes

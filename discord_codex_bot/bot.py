@@ -2413,13 +2413,12 @@ class DiscordCodexClient(discord.Client):
                     blocks.append(block)
                     earlier_images.extend(downloaded)
                     extra.extend(downloaded)
+                names: list[str] = []
                 if vm.on:
                     names = [
                         vm.give(path.name, functools.partial(asyncio.to_thread, path.read_bytes))
                         for path in extra
                     ]
-                    if names:
-                        blocks.append(f"The images are in your computer too: {'、'.join(names)}")
                 if step:
                     began = time.monotonic()
                     served_step, block, shots = await vm.carry_out(result.text)
@@ -2430,6 +2429,8 @@ class DiscordCodexClient(discord.Client):
                     results.append(f"<YOUR_STEP>\n{result.text}\n</YOUR_STEP>")
                 recalled = "\n\n".join(blocks)
                 this = computer.CHANGING.sub("", f"{result.text}\n{recalled}")
+                if names:  # not part of `this`: the same picture gets another name each time
+                    recalled += f"\n\nThe images are in your computer too: {'、'.join(names)}"
                 news = served and (waited or this not in rounds)
                 rounds.add(this)
                 unread_rounds = 0 if news else unread_rounds + 1
