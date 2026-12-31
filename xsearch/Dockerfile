@@ -10,9 +10,9 @@ FROM python:3.12-slim-bookworm
 # Mac; "-linux-arm64" is a 404). TARGETARCH comes from BuildKit; the classic builder leaves it
 # empty, so the build's own architecture stands in. Changing the version: update it and both
 # checksums, then re-run /srv/smoke-layer2.sh (see README).
-ARG GROK_VERSION=1.0.46
-ARG GROK_SHA256_AMD64=41626a53292324140b92556b9d42ff5542e3dcd04aff85eafb8689dd4adb44fc
-ARG GROK_SHA256_ARM64=45b0943e736f00a249b9cf02af2be9e0749d97c09a6f55cfcf3029a1a836f23e
+ARG GROK_VERSION=1.0.122
+ARG GROK_SHA256_AMD64=a13cf78925562bfd98517f272675d735f6881b4983ca40862bc89dee8f9e87f3
+ARG GROK_SHA256_ARM64=2c57d898e74b9fb4628ed68cae197c8d7bf791414f3b3e541bb082f454167296
 ARG TARGETARCH
 
 RUN apt-get update \
