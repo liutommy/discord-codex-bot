@@ -10,6 +10,7 @@ from pathlib import Path
 
 import discord
 
+from . import computer
 from .config import Config
 
 LOGGER = logging.getLogger(__name__)
@@ -78,18 +79,26 @@ ACCEPTED_DOCUMENTS = "PDF、純文字／Markdown／CSV、JSON／YAML／TOML／XM
 def validate_attachment(
     content_type: str | None, filename: str, size: int, config: Config
 ) -> tuple[str, str]:
-    """("image", suffix) | ("document", suffix) | ("", user-facing rejection reason)."""
+    """("image", suffix) | ("document", suffix) | ("file", suffix), one that only the member's VM
+    can read | ("", user-facing rejection reason)."""
     media_type = (content_type or "").split(";")[0].strip().lower()
     suffix = Path(filename or "").suffix.lower()
     if media_type in IMAGE_SUFFIXES:
         kind, chosen = "image", IMAGE_SUFFIXES[media_type]
     elif media_type in DOCUMENT_TYPES or media_type.startswith("text/") or suffix in CODE_SUFFIXES:
         kind, chosen = "document", DOCUMENT_TYPES.get(media_type) or suffix or ".txt"
+    elif computer.enabled(config):
+        kind, chosen = "file", suffix
     else:
         images = ", ".join(sorted(IMAGE_SUFFIXES))
         return "", f"只接受圖片（{images}）或文件（{ACCEPTED_DOCUMENTS}）。"
-    if size > config.max_attachment_bytes:
-        return "", f"附件必須小於 {config.max_attachment_bytes // 1_000_000} MB。"
+    limit = config.max_attachment_bytes
+    if computer.enabled(config):
+        limit = max(limit, computer.MAX_FILE_BYTES)
+        if size > config.max_attachment_bytes:
+            kind = "file"
+    if size > limit:
+        return "", f"附件必須小於 {limit // 1_000_000} MB。"
     return kind, chosen
 
 
@@ -145,10 +154,11 @@ def extract_text(path: Path, max_chars: int, max_pdf_pages: int = 50) -> str:
     return text if len(text) <= max_chars else f"{text[:max_chars]}\n[已截斷至 {max_chars} 字]"
 
 
-def request_dir(config: Config) -> Path:
+def request_dir(config: Config, root: Path | None = None) -> Path:
     """A fresh per-request directory, kept from the sweep until removed with remove_dir."""
-    config.attachment_dir.mkdir(parents=True, exist_ok=True)
-    path = Path(tempfile.mkdtemp(prefix=REQUEST_DIR_PREFIX, dir=config.attachment_dir))
+    root = root or config.attachment_dir
+    root.mkdir(parents=True, exist_ok=True)
+    path = Path(tempfile.mkdtemp(prefix=REQUEST_DIR_PREFIX, dir=root))
     LIVE.add(path.name)
     return path
 
@@ -165,6 +175,11 @@ def remove_dir(path: Path | None) -> None:
 
 def generated_images_root(config: Config) -> Path:
     return config.codex_home / "generated_images"
+
+
+def agent_files_root(config: Config) -> Path:
+    """On disk: what a task delivers has no limit, and the /tmp that all requests share is small."""
+    return config.codex_home / "agent-files"
 
 
 def sweep_stale(
@@ -199,7 +214,9 @@ async def sweep_forever(config: Config) -> None:
     )
     max_age = longest + interval
     while True:
-        removed = sweep_stale(config.attachment_dir, max_age, prefix=REQUEST_DIR_PREFIX, keep=LIVE)
+        removed = 0
+        for root in (config.attachment_dir, agent_files_root(config)):
+            removed += sweep_stale(root, max_age, prefix=REQUEST_DIR_PREFIX, keep=LIVE)
         removed += sweep_stale(generated_images_root(config), max_age)
         if removed:
             LOGGER.info("Swept %d stale attachment/generated-image directories", removed)

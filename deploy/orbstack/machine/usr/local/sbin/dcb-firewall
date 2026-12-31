@@ -108,7 +108,7 @@ rules4() {  # rules4 <user-chain> <input-chain>
     echo "*filter"; echo ":$U - [0:0]"; echo ":$I - [0:0]"
     echo "-F $U"
     echo "-A $U -m conntrack --ctstate ESTABLISHED,RELATED -j RETURN"
-    # Same-bridge traffic between containers (bot -> searxng/sandbox/xsearch): br_netfilter sends
+    # Same-bridge traffic between containers (bot -> searxng/xsearch): br_netfilter sends
     # it through FORWARD. Matched on Docker's own interfaces AND its exact address ranges; Docker's
     # isolation chains (after this RETURN) still separate networks and enforce internal: networks.
     echo "-A $U -i br-+ -o br-+ -s $DCB_POOL_NETS -d $DCB_POOL_NETS -j RETURN"

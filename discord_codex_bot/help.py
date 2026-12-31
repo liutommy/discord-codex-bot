@@ -181,21 +181,6 @@ COMMAND_GUIDE: dict[str, tuple[str, list[str]]] = {
         "只有伺服器主人、管理員或被特別列出的人能用。",
         ["/{p}-embedfix 查詢", "/{p}-embedfix 關閉", "/{p}-embedfix 開啟"],
     ),
-    "-agent": (
-        "交辦任務：每個人有一台專屬的 Linux 虛擬電腦，Bot 在裡面自己寫程式、裝套件、上網找資料、"
-        "操作瀏覽器，一步一步做到完成，再把結果和檔案貼在頻道並通知你。"
-        "進行中的訊息會顯示目前的動作、執行了多久和最後幾行輸出，按 ❌ 或用 /{p}-stop 可以停止。"
-        "可以附一個 8 MB 以內的檔案，任何格式都行。工作區的檔案、裝好的套件和筆記會留到下一個任務，"
-        "上限 10 GB；reset 會先全部清空。每人一次一個任務，全部最多同時兩個，其餘排隊。"
-        "虛擬電腦能連外網，會留下連線紀錄（時間、成員、目的地）；不要把密碼或金鑰交給它。",
-        [
-            "/{p}-agent 任務:把這個 CSV 依月份加總，畫成長條圖 檔案:（附上 CSV）",
-            "/{p}-agent 任務:用瀏覽器打開這個網站，截圖首頁並列出所有活動日期",
-            "/{p}-agent 任務:寫一個把影片轉成 GIF 的腳本，測試過再給我",
-            "/{p}-agent 任務:接著上次的專案，加上深色模式",
-            "/{p}-agent 任務:從頭開始做 reset:True",
-        ],
-    ),
     "-image": (
         "生成圖片（管理者有接上圖片服務才能用）：prompt 寫要畫什麼；model 打字篩選圖片模型，"
         "其餘選項（比例、張數、種子、不要出現的東西、描述改寫 enhance、放大、細節修補）"
@@ -299,8 +284,6 @@ FEATURES: list[str] = [
     "「（多人提及）」開頭的伺服器記憶；不對就用 `/{p}-forget` 刪掉。",
     "**會上網搜尋**：問到需要最新或可查證的事，Bot 會自己搜尋再讀網頁，不用你貼連結；"
     "答案在 X 貼文裡時（例如最近大家在玩什麼牌組），不論哪個模型回答，都會請 Grok 搜尋 X。",
-    "**會寫程式算東西**：算數、資料整理、格式轉換、影片抽幀，Bot 會在隔離沙盒裡跑 Python／shell，"
-    "產生的檔案直接附給你。",
     "**會查資料庫**：像英雄聯盟電競的賽程、比分、積分，Bot 會直接打官方資料 API，不靠新聞站。"
     "遊戲王卡片的繁中卡名與效果照巧巧屋卡表回答，日文、英文卡名查百鴿與 YGOPRODeck，"
     "裁定只引用 Konami 官方 Q&A 並附連結，官方沒有的問答會直接說查不到。",
@@ -327,6 +310,16 @@ ROUTING_FEATURE = (
     "{image} 看圖回答（前一個不能用才換下一個）；判斷不出來時，新對話用 {default}，"
     "進行中的對話維持原本的模型。許願對話（`/{p}-wish`）不自動挑，整段對話都用管理者指定的模型；"
     "用 `/{p}-model` 指定模型時用你指定的模型。"
+)
+
+
+# Shown only while AGENT_VM_URL is set (computer.py).
+COMPUTER_FEATURE = (
+    "**有自己的電腦能動手做**：直接說要什麼就好，Bot 會自己決定要不要用你專屬的 Linux 虛擬電腦"
+    "寫程式、裝套件、上網、操作瀏覽器並截圖檢查，例如算資料、畫圖表、轉檔、做網站。"
+    "過程會顯示正在做什麼，按 ❌ 可以停；做好的檔案附在回答裡，網站會包成 zip。"
+    "任何格式的附件（50 MB 以內）都能交給它處理。檔案會留在你的虛擬電腦，下次可以接著改；"
+    "兩人以上同時使用時要排隊。連線的時間與目的地會留下紀錄。"
 )
 
 
@@ -372,13 +365,15 @@ def _features(
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    computer: bool = False,
     sources: Collection[str] = (),
 ) -> list[str]:
     """The ability list; with routing on (`image_order` names the image list, from
     config/routing.json) it also explains automatic model choice, with emoji on how the
     server's own emoji are read, with `emoji_reply` too that answers use them, and with the
     image service (`image`) that the Bot draws, with the card service (`cards`) that it
-    recognises Yu-Gi-Oh cards in images. `sources`: see _fill_sources."""
+    recognises Yu-Gi-Oh cards in images, with the members' VMs (`computer`) that it can work in
+    one. `sources`: see _fill_sources."""
     features = list(FEATURES)
     if image_order:
         features.append(ROUTING_FEATURE.replace("{image}", image_order))
@@ -386,6 +381,8 @@ def _features(
         features.append(IMAGE_FEATURE)
     if cards:
         features.append(CARD_FEATURE)
+    if computer:
+        features.append(COMPUTER_FEATURE)
     if emoji:
         features.append(EMOJI_FEATURE)
         if emoji_reply:
@@ -432,6 +429,7 @@ def render_guide(
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    computer: bool = False,
     sources: Collection[str] = (),
 ) -> str:
     """The member-facing guide for /<prefix>-help, in registered-command order. `default`
@@ -453,7 +451,7 @@ def render_guide(
         "**不用指令也能做的事**\n"
         + "\n".join(
             f"・{_fill(f, p, default)}"
-            for f in _features(image_order, emoji, emoji_reply, image, cards, sources)
+            for f in _features(image_order, emoji, emoji_reply, image, cards, computer, sources)
         )
     )
     return "\n\n".join(blocks)
@@ -468,6 +466,7 @@ def render_sheet(
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    computer: bool = False,
     sources: Collection[str] = (),
 ) -> str:
     """The compact sheet injected into the model's prompt: one line per command plus the
@@ -480,7 +479,7 @@ def render_sheet(
         "其他用法："
         + " ".join(
             _fill(f, prefix, default).replace("**", "")
-            for f in _features(image_order, emoji, emoji_reply, image, cards, sources)
+            for f in _features(image_order, emoji, emoji_reply, image, cards, computer, sources)
         )
     )
     return "\n".join(lines)

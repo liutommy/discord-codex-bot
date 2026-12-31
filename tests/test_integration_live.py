@@ -88,7 +88,7 @@ def test_bot_env_loads_as_a_config_scoped_to_the_test_server(tmp_path: Path) -> 
     assert config.allowed_channel_ids == {int(CHANNEL_ID)}
     assert config.codex_home == tmp_path / "codex"
     assert config.routing_path.is_file() and config.apis_path.is_file()
-    assert config.search_url == "" and config.sandbox_url == ""
+    assert config.search_url == ""
 
 
 def test_run_marker() -> None:

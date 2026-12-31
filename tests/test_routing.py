@@ -62,7 +62,6 @@ def client(config: Config, tmp_path, monkeypatch, backends) -> DiscordCodexClien
         config,
         codex_home=tmp_path / "codex",
         permanent_memory_dir=tmp_path / "perm",
-        memory_recall_rounds=0,
         jev_enabled=True,
         default_model="grok:grok-4.7|medium",
         model_chain=CHAIN,
@@ -948,11 +947,11 @@ async def test_a_routed_mention_names_the_model_that_answered(
         def typing(self):
             return contextlib.nullcontext()
 
-        async def send(self, text, **kw):
-            sent.append(text)
+        async def send(self, content, **kw):
+            sent.append(content)
 
-    async def reply(text, **kw):
-        sent.append(text)
+    async def reply(content, **kw):
+        sent.append(content)
         return types.SimpleNamespace(id=777)
 
     message = types.SimpleNamespace(
@@ -1004,14 +1003,14 @@ async def test_files_counts_what_the_model_gets_including_a_replied_to_pdf(
         assert kwargs["message_id"] == 42
         return CodexResult("好", via=kwargs["routed"])
 
-    async def reply(text, **kw):
+    async def reply(content, **kw):
         return types.SimpleNamespace(id=778)
 
     pdf = types.SimpleNamespace(content_type="application/pdf", filename="a.pdf", size=10)
     quoted = types.SimpleNamespace(
         author=types.SimpleNamespace(display_name="A"), content="報告", attachments=[pdf]
     )
-    channel = types.SimpleNamespace(id=3, typing=contextlib.nullcontext)
+    channel = types.SimpleNamespace(id=3, typing=contextlib.nullcontext, send=None)
     message = types.SimpleNamespace(
         id=42,
         author=types.SimpleNamespace(bot=False, id=USER, display_name="B"),
@@ -1082,10 +1081,10 @@ async def test_a_message_with_custom_emoji_is_still_a_judged_text_turn(
         answered.append((prompt, list(attachments)))
         return CodexResult("好", via=kwargs["routed"])
 
-    async def reply(text, **kw):
+    async def reply(content, **kw):
         return types.SimpleNamespace(id=779)
 
-    channel = types.SimpleNamespace(id=3, typing=contextlib.nullcontext)
+    channel = types.SimpleNamespace(id=3, typing=contextlib.nullcontext, send=None)
     message = types.SimpleNamespace(
         id=42,
         author=types.SimpleNamespace(bot=False, id=USER, display_name="B"),

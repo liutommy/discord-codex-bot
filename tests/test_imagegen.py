@@ -212,7 +212,6 @@ def client(config, tmp_path, service) -> DiscordCodexClient:
         codex_home=tmp_path / "codex",
         permanent_memory_dir=tmp_path / "perm",
         attachment_dir=tmp_path / "attachments",
-        memory_recall_rounds=2,
         image_gen_url=service.url + "/",
         image_gen_api_key=KEY,
     )

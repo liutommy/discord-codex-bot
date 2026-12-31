@@ -199,7 +199,6 @@ class Config:
     memory_read_max_bytes: int
     memory_search_max_matches: int
     memory_search_context_lines: int
-    memory_recall_rounds: int
     output_style_path: Path
     permanent_memory_dir: Path
     data_dir: Path
@@ -221,7 +220,6 @@ class Config:
     agent_vm_url: str
     # Sent only to the VM manager, as a Bearer token.
     agent_vm_secret: str = field(repr=False)
-    agent_models: tuple[str, ...]
     # Sent only to the image service, as a Bearer token; never in a log line, a prompt or a
     # message.
     image_gen_api_key: str = field(repr=False)
@@ -243,8 +241,6 @@ class Config:
     backup_keep_days: int
     log_dir: Path | None
     log_keep_days: int
-    sandbox_url: str
-    sandbox_timeout_seconds: int
     xsearch_url: str
     xsearch_timeout_seconds: int
     xsearch_sidecar_seconds: int
@@ -387,7 +383,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         memory_read_max_bytes=_positive_int(values, "MEMORY_READ_MAX_BYTES", 50_000),
         memory_search_max_matches=_positive_int(values, "MEMORY_SEARCH_MAX_MATCHES", 50),
         memory_search_context_lines=_positive_int(values, "MEMORY_SEARCH_CONTEXT_LINES", 3),
-        memory_recall_rounds=_positive_int(values, "MEMORY_RECALL_ROUNDS", 10),
         # Operator-written default output style, injected into every prompt when non-empty.
         output_style_path=Path(
             values.get("OUTPUT_STYLE_FILE", "/opt/discord-codex/output-style.md")
@@ -438,17 +433,10 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         # the image service; empty = no <cardscan>. One scan is one image.
         cardscan_url=values.get("CARDSCAN_URL", "").strip(),
         cardscan_timeout_seconds=_bounded_int(values, "CARDSCAN_TIMEOUT_SECONDS", 90, 5, 600),
-        # The manager of the members' VMs on the host (agentvm/README.md); empty = no
-        # /<prefix>-agent. AGENT_MODELS is written like MODEL_CHAIN and takes Codex and agy.
+        # The manager of the members' VMs on the host (agentvm/README.md); empty = the
+        # models have no computer (no <run>).
         agent_vm_url=values.get("AGENT_VM_URL", "").strip(),
         agent_vm_secret=values.get("AGENT_VM_SECRET", "").strip(),
-        agent_models=tuple(
-            part.strip()
-            for part in (
-                values.get("AGENT_MODELS", "").strip() or "codex,agy:gemini-4-neon|medium"
-            ).split(",")
-            if part.strip()
-        ),
         image_gen_api_key=values.get("IMAGE_GEN_API_KEY", "").strip(),
         # One job from leaving the GPU queue to the last image downloaded; the wait before has
         # its own cap.
@@ -483,9 +471,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         # this a rebuild erases the evidence of any incident. Empty LOG_DIR = stderr only.
         log_dir=Path(values["LOG_DIR"]) if values.get("LOG_DIR", "").strip() else None,
         log_keep_days=_positive_int(values, "LOG_KEEP_DAYS", 14),
-        # Sandbox sidecar for <run> snippets; empty SANDBOX_URL = the tool is not offered.
-        sandbox_url=values.get("SANDBOX_URL", "http://sandbox:8070").strip(),
-        sandbox_timeout_seconds=_bounded_int(values, "SANDBOX_TIMEOUT_SECONDS", 30, 1, 120),
         # X lookup sidecar (xsearch/): Grok Build on the operator's Grok subscription, reading X
         # through xAI's server-side X search. Empty = off (X links use fxtwitter alone, and X
         # accounts cannot be tracked).
@@ -682,8 +667,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             )
         if not config.agent_vm_secret:
             raise ValueError("AGENT_VM_URL needs AGENT_VM_SECRET")
-    if any(entry != "codex" and not entry.startswith("agy:") for entry in config.agent_models):
-        raise ValueError("AGENT_MODELS takes codex and agy:<family>|<effort> only")
     local_params(config)  # a malformed value stops the start, not each local request
     return config
 

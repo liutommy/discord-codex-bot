@@ -224,7 +224,7 @@ async def summary(client: Any, args: dict) -> dict:
         client,
         key,
         user_id,
-        lambda on_video_slow, on_delta: client._answer(
+        lambda on_note, on_delta: client._answer(
             prompt, [], guild_id, user_id, resume="", on_delta=on_delta, entry=entry
         ),
     )
@@ -265,14 +265,14 @@ async def ask(client: Any, args: dict) -> dict:
         client,
         key,
         user_id,
-        lambda on_video_slow, on_delta: client._answer(
+        lambda on_note, on_delta: client._answer(
             prompt,
             [],
             guild_id,
             user_id,
             effort_value,
             resume,
-            on_video_slow=on_video_slow,
+            on_note=on_note,
             on_delta=on_delta,
             channel_id=channel_id,
             recent=recent,

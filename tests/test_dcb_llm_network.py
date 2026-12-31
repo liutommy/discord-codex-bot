@@ -232,7 +232,7 @@ def test_compose_llm_network_matches_the_firewall_and_probe() -> None:
     bot = services["bot"]
     nets = bot[bot.index("    networks:") + 1 :]
     nets = nets[: next((i for i, ln in enumerate(nets) if not ln.startswith("      - ")), None)]
-    assert nets == [f"      - {n}" for n in ("default", "sandbox_net", "xsearch_net", "llm")], nets
+    assert nets == [f"      - {n}" for n in ("default", "xsearch_net", "llm")], nets
     # The scripts name the same bridge and addresses.
     assert f"relay_addr={GATEWAY} " in FIREWALL.read_text()
     assert f'{SUBNET}) [ "$2" = {BRIDGE} ]' in PROBE.read_text()
