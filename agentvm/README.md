@@ -94,6 +94,9 @@ file may have 8 MB.
    `state` has to be short, because macOS limits the length of socket paths.
 6. `python3 manager.py CONFIG.json`
 
+The disks of the members in `state` are not part of the nightly backup. They are working space of up
+to 10 GB each; what a task finishes is sent to the member.
+
 The manager may be killed at any time. Its successor ends the VMs that it left before it accepts
 calls.
 
