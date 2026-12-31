@@ -274,7 +274,10 @@ def main(argv: list[str] | None = None) -> int:
         state = {**state, "failed": str(today)}
         return 1
     finally:
-        file.write_text(json.dumps(state) + "\n")  # first: cleaning up can fail too
+        # Before cleaning up, which can fail too.
+        scratch = file.with_suffix(".new")
+        scratch.write_text(json.dumps(state) + "\n")
+        os.replace(scratch, file)
         clean_up(tree)
     return 0
 
