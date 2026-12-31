@@ -29,12 +29,16 @@ import (
 	"gvisor.dev/gvisor/pkg/tcpip/transport/udp"
 )
 
+// gateway is gatewayMAC in the form that a frame holds.
+const gateway = tcpip.LinkAddress("\x5a\x94\xef\xe4\x0c\xdd")
+
 const public = "93.184.215.14" // any public address; the tests never leave this host
 
 // guest is a network stack in the place of the VM, on the far side of a real vfkit socket.
 type guest struct {
 	*stack.Stack
 	gateway *Gateway
+	card    net.Conn
 	record  string
 	dialled chan string
 }
@@ -73,9 +77,18 @@ func newGuest(t *testing.T, target string, maxConns int64) *guest {
 	if err != nil {
 		t.Fatal(err)
 	}
+	g.card = card
 	ctx, cancel := context.WithCancel(context.Background())
-	t.Cleanup(func() { cancel(); card.Close(); listener.Close() })
+	served := make(chan struct{})
+	t.Cleanup(func() {
+		cancel()
+		card.Close()
+		listener.Close()
+		<-served // the gateway's stack must not go while it still gets packets
+		g.gateway.stack.Destroy()
+	})
 	go func() {
+		defer close(served)
 		conn, err := transport.AcceptVfkit(listener)
 		if err == nil {
 			_ = g.gateway.Serve(ctx, conn)
@@ -99,7 +112,7 @@ func newGuest(t *testing.T, target string, maxConns int64) *guest {
 		{Destination: address.AddressWithPrefix.Subnet(), NIC: 1},
 		{Destination: header.IPv4EmptySubnet, Gateway: ip(gatewayIP), NIC: 1},
 	})
-	t.Cleanup(func() { g.Stack.Destroy(); g.gateway.stack.Destroy() })
+	t.Cleanup(g.Stack.Destroy)
 	go func() {
 		for {
 			pkt := wire.ReadContext(ctx)
@@ -307,6 +320,64 @@ func TestConnectionLimitFreesUp(t *testing.T) {
 		t.Fatalf("after the first closed: %v", err)
 	}
 	third.Close()
+}
+
+func TestPingsCountAsConnectionsUntilTheyAreOver(t *testing.T) {
+	defer func(was time.Duration) { pingTime = was }(pingTime)
+	pingTime = 500 * time.Millisecond
+	g := newGuest(t, "", 2)
+	g.gateway.ping = func(stack.TransportEndpointID, *stack.PacketBuffer) bool { return true }
+	ping := func(seq uint16) {
+		frame := make([]byte, header.EthernetMinimumSize+header.IPv4MinimumSize+header.ICMPv4MinimumSize)
+		header.Ethernet(frame).Encode(&header.EthernetFields{
+			SrcAddr: "\x5a\x00\x00\x00\x00\x02", DstAddr: gateway, Type: ipv4.ProtocolNumber})
+		packet := header.IPv4(frame[header.EthernetMinimumSize:])
+		packet.Encode(&header.IPv4Fields{TotalLength: uint16(len(packet)), TTL: 64,
+			Protocol: uint8(header.ICMPv4ProtocolNumber), SrcAddr: ip("192.168.127.2"), DstAddr: ip(public)})
+		packet.SetChecksum(^packet.CalculateChecksum())
+		echo := header.ICMPv4(packet.Payload())
+		echo.SetType(header.ICMPv4Echo)
+		echo.SetSequence(seq)
+		echo.SetChecksum(header.ICMPv4Checksum(echo, 0))
+		if _, err := g.card.Write(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for seq := range uint16(3) {
+		ping(seq)
+	}
+	if denied := g.wait(t, "deny"); denied.Proto != "icmp" || !strings.Contains(denied.Detail, "are open") {
+		t.Errorf("recorded %+v", denied)
+	}
+	for deadline := time.Now().Add(5 * time.Second); g.gateway.active.Load() != 0; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("%d still count", g.gateway.active.Load())
+		}
+	}
+}
+
+func TestMadeUpSendersAreNotRemembered(t *testing.T) {
+	g := newGuest(t, listen(t, func(conn net.Conn) { conn.Close() }), 10)
+	connect := func() {
+		conn, err := g.connect(t, public, 443)
+		if err != nil {
+			t.Fatal(err)
+		}
+		conn.Close()
+	}
+	connect()
+	frame := make([]byte, 60)
+	for i := range 100 {
+		header.Ethernet(frame).Encode(&header.EthernetFields{
+			SrcAddr: tcpip.LinkAddress([]byte{0x5a, 0, 0, 0, 1, byte(i)}), DstAddr: gateway, Type: 0x88b5})
+		if _, err := g.card.Write(frame); err != nil {
+			t.Fatal(err)
+		}
+	}
+	connect() // the gateway takes the frames in order, so it has seen the others now
+	if senders := g.gateway.link.CAM(); len(senders) != 1 {
+		t.Errorf("%d senders remembered", len(senders))
+	}
 }
 
 func TestAConnectionThatCannotBeRecordedIsNotMade(t *testing.T) {

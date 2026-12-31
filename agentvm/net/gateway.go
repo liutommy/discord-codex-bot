@@ -18,6 +18,7 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 	"gvisor.dev/gvisor/pkg/tcpip"
 	"gvisor.dev/gvisor/pkg/tcpip/adapters/gonet"
+	"gvisor.dev/gvisor/pkg/tcpip/header"
 	"gvisor.dev/gvisor/pkg/tcpip/network/arp"
 	"gvisor.dev/gvisor/pkg/tcpip/network/ipv4"
 	"gvisor.dev/gvisor/pkg/tcpip/stack"
@@ -40,12 +41,16 @@ const (
 	udpIdle         = 90 * time.Second
 )
 
+// forwarder.ICMP keeps a socket for up to 5 seconds and does not tell when it is done.
+var pingTime = 6 * time.Second
+
 // Gateway is the far end of a VM's network card. It ends each connection of the VM and makes the
 // same connection from the host, when the policy allows the address.
 type Gateway struct {
 	policy *Policy
 	record *Record
 	dial   func(network, address string, timeout time.Duration) (net.Conn, error)
+	ping   func(stack.TransportEndpointID, *stack.PacketBuffer) bool
 	max    int64
 	active atomic.Int64
 	link   *tap.Switch
@@ -87,20 +92,46 @@ func NewGateway(policy *Policy, record *Record, maxConns int64) (*Gateway, error
 
 	s.SetTransportProtocolHandler(tcp.ProtocolNumber, tcp.NewForwarder(s, 0, pendingConnects, g.tcp).HandlePacket)
 	s.SetTransportProtocolHandler(udp.ProtocolNumber, udp.NewForwarder(s, g.udp).HandlePacket)
-	ping := forwarder.ICMP(s, nil, &sync.Mutex{})
+	g.ping = forwarder.ICMP(s, nil, &sync.Mutex{}).HandlePacket
 	s.SetTransportProtocolHandler(icmp.ProtocolNumber4, func(id stack.TransportEndpointID, pkt *stack.PacketBuffer) bool {
 		if g.admit("icmp", id) != nil {
 			return true
 		}
-		g.active.Add(-1)
-		return ping.HandlePacket(id, pkt)
+		time.AfterFunc(pingTime, func() { g.active.Add(-1) })
+		return g.ping(id, pkt)
 	})
 	return g, nil
 }
 
 // Serve carries the VM's packets until the connection closes.
 func (g *Gateway) Serve(ctx context.Context, conn net.Conn) error {
-	return g.link.Accept(ctx, conn, types.VfkitProtocol)
+	return g.link.Accept(ctx, &card{Conn: conn}, types.VfkitProtocol)
+}
+
+// card drops the frames that do not come from the address of the first one. The switch remembers
+// each sender for as long as the VM runs, and root in the VM can make up any number of them.
+type card struct {
+	net.Conn
+	mac tcpip.LinkAddress
+}
+
+func (c *card) Read(frame []byte) (int, error) {
+	for {
+		n, err := c.Conn.Read(frame)
+		if err != nil {
+			return n, err
+		}
+		if n < header.EthernetMinimumSize {
+			continue
+		}
+		from := header.Ethernet(frame[:n]).SourceAddress()
+		if c.mac == "" {
+			c.mac = from
+		}
+		if from == c.mac {
+			return n, nil
+		}
+	}
 }
 
 func destination(id stack.TransportEndpointID) netip.AddrPort {

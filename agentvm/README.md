@@ -42,8 +42,9 @@ longest; when both run a job, the call is refused with `all_busy`.
   ranges, each network the Mac is attached to at that moment, and the entries of `deny_file`. Put the
   public address of the home router there: no range tells it apart from the rest of the internet. The
   file is read again when it changes, and a file that cannot be read refuses everything.
-- **Record.** `<state>/record/<member>.jsonl` holds a line for each connection and DNS question: time,
-  member, destination, bytes in both directions. A connection that cannot be recorded is not made. A
+- **Record.** `<state>/record/<member>.jsonl` holds a line for each connection: time, member,
+  destination, bytes in both directions. A DNS question over UDP also gets a line with the name. A name
+  that the VM looks up over TCP or HTTPS is not recorded, only the connection to the server. A connection that cannot be recorded is not made. A
   file is replaced at 50 MB, and five are kept.
 - **The caller** needs the secret and names only the member. Memory, disk size and paths come from the
   configuration file.
@@ -57,11 +58,11 @@ member, 1 to 20 digits, and is required in each call.
 
 | Call | Further fields | Answer |
 |---|---|---|
-| `start` | `job`, `cmd` | `{"state": "running"}`. Boots the VM if needed. A second `start` with the same `job` does not run the command again. |
+| `start` | `job`, `cmd` | `{"state": "running"}`. Boots the VM if needed. While the VM runs, sending the latest `start` again does not run the command again. |
 | `poll` | `job` | `state` is `running`, `ended` or `lost`. The first two come with `output`, `truncated`, `exit`, `run_s` and `quiet_s`, the seconds since the last output. `lost` comes with `why`. |
 | `put` | `path`, `data` (base64) | `{"size": n}` |
 | `get` | `path` | `{"data": base64}` |
-| `files` | | The files directly in `/work/out`: `name`, `size`, `changed`. |
+| `files` | | The files directly in `/work/out`, last changed first: `name`, `size`, `changed`. A list over 1 MB is cut off at the end. |
 | `stop` | | Ends the VM and the job in it. Returns when the VM is gone. |
 | `reset` | | As `stop`, and deletes the disk. |
 | `state` | | `absent`, `stopped`, `starting`, `running` or `stopping` |

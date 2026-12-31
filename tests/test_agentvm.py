@@ -19,10 +19,17 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent
 A, B, C = "1001", "1002", "1003"
 SECRET = "s" * 32
 
-spec = importlib.util.spec_from_file_location("agentvm_manager", ROOT / "agentvm" / "manager.py")
-manager = importlib.util.module_from_spec(spec)
-sys.modules[spec.name] = manager  # its dataclass looks itself up there
-spec.loader.exec_module(manager)
+
+def load(path):
+    spec = importlib.util.spec_from_file_location(f"agentvm_{path.stem}", path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module  # a dataclass looks itself up there
+    spec.loader.exec_module(module)
+    return module
+
+
+manager = load(ROOT / "agentvm" / "manager.py")
+agent = load(ROOT / "agentvm" / "guest" / "agent.py")
 
 pytestmark = pytest.mark.skipif(
     not os.path.exists(manager.LSOF), reason="the manager proves with lsof that a disk is free"
@@ -229,6 +236,19 @@ def test_no_second_vm_while_the_disk_is_open(vms, monkeypatch):
     assert ended(one, A, "b")["output"] == "again\n"
 
 
+def test_a_stopped_vm_gives_up_its_place_once_its_disk_is_closed(vms, monkeypatch):
+    monkeypatch.setenv("FAKE_LINGER", "3")
+    one = vms(release_s=0.3)
+    one.start(A, "a", "sleep 30")
+    monkeypatch.delenv("FAKE_LINGER")
+    one.start(B, "b", "sleep 30")
+    assert refusal(one.stop, A) == (503, "disk_in_use")
+    assert refusal(one.start, C, "c", "true") == (503, "disk_in_use")
+    time.sleep(3)
+    one.start(C, "c", "true")
+    assert (one.state(A), one.state(B)) == ("stopped", "running")
+
+
 def test_an_idle_vm_ends_and_a_watched_job_does_not(vms):
     one = vms(idle_s=0.5, unwatched_s=60)
     one.start(A, "a", "true")
@@ -375,6 +395,45 @@ def test_a_file_over_the_limit_is_refused(vms):
         413,
         "too_big",
     )
+
+
+@gnu_only
+def test_an_empty_file_is_on_the_disk_too(vms, home):
+    one = vms()
+    one.start(A, "a", "true")
+    ended(one, A, "a")
+    synced = home / "s" / "disks" / f"{A}.img.synced"
+    synced.unlink()
+    manager.handle(one, "put", json.dumps({"ws": A, "path": "empty", "data": ""}))
+    assert synced.exists()
+
+
+@gnu_only
+def test_a_long_list_of_files_does_not_end_the_vm(vms):
+    one = vms()
+    make = "import os; os.mkdir('out'); [open(f'out/{i:0250}', 'w').close() for i in range(5000)]"
+    one.start(A, "a", f'python3 -c "{make}"; touch -d 2100-01-01 out/new')
+    ended(one, A, "a")
+    files = manager.handle(one, "files", json.dumps({"ws": A}))["files"]
+    assert files[0]["name"] == "new"
+    assert 3000 < len(files) < 5000
+    assert one.state(A) == "running"
+
+
+def test_a_list_is_cut_between_two_files():
+    listing = b"1 10.5 old\0002 30.5 new\0003 20.5 mid\0"
+    assert agent.newest(listing, 100) == b"2 30.5 new\0003 20.5 mid\0001 10.5 old\0"
+    assert agent.newest(listing, 23) == b"2 30.5 new\0003 20.5 mid\0"
+    assert agent.newest(listing, 21) == b"2 30.5 new\0"
+    assert agent.newest(b"", 100) == b""
+
+
+def test_a_size_that_is_costly_to_convert_is_left_out(vms, monkeypatch):
+    one = vms()
+    rows = b"9" * 900_000 + b" 0 a\0" + b"7 0 b\0"
+    monkeypatch.setattr(one, "file", lambda *args: rows)
+    files = manager.handle(one, "files", json.dumps({"ws": A}))["files"]
+    assert files == [{"name": "b", "size": 7, "changed": "0"}]
 
 
 # ---- the caller

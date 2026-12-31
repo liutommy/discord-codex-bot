@@ -396,12 +396,14 @@ def ends(rig):
     )
     rig.call("start", A, job="r", cmd="echo b > /proc/sysrq-trigger")
     begun = time.monotonic()
-    while rig.call("poll", A, job="r")[1]["state"] == "running" and time.monotonic() < begun + 60:
+    while (seen := rig.call("poll", A, job="r")[1])["state"] == "running":
+        if time.monotonic() > begun + 45:
+            break
         time.sleep(0.5)
     check(
         "a reset inside the VM is noticed",
-        time.monotonic() < begun + 45,
-        round(time.monotonic() - begun, 1),
+        seen == {"state": "lost", "why": "vm_gone"},
+        (round(time.monotonic() - begun, 1), seen),
     )
     check("and the next command works", rig.run(A, "cat f")["output"] == "1\n")
     rig.call("start", A, job="k", cmd="sleep 1000")

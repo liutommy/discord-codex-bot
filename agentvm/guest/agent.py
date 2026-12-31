@@ -257,6 +257,15 @@ class Job:
             }
 
 
+def newest(listing, cap):
+    """The rows of `files`, last changed first, as many as fit: a longer reply ends the VM."""
+    rows = sorted(
+        listing.split(b"\0")[:-1], key=lambda row: float(row.split(b" ", 2)[1]), reverse=True
+    )
+    fits = b"".join(row + b"\0" for row in rows)[:cap]
+    return fits[: fits.rfind(b"\0") + 1]
+
+
 class Agent:
     def __init__(self, mounted, work):
         self.mounted, self.work, self.job = mounted, work, None
@@ -290,7 +299,12 @@ class Agent:
             "get": ["head", "-c", str(request.get("cap", 0)), "--", request.get("path", "")],
             "files": ["find", "out", "-maxdepth", "1", "-type", "f", "-printf", "%s %T@ %f\\0"],
         }[op]
-        return self.run(argv, stdin, request["timeout"])
+        reply = self.run(argv, stdin, request["timeout"])
+        if op == "put" and not self.sync():
+            return {"status": DISK_BROKEN}
+        if op == "files" and "out" in reply:
+            reply["out"] = newest(reply["out"], request["cap"])
+        return reply
 
     def run(self, argv, stdin, timeout):
         """A short command of the host's own, whose output it bounds itself."""
@@ -300,8 +314,6 @@ class Agent:
             )
         except subprocess.TimeoutExpired:
             return {"status": TIMED_OUT}
-        if stdin and not self.sync():
-            return {"status": DISK_BROKEN}
         return {
             "status": OK,
             "code": done.returncode,

@@ -57,6 +57,7 @@ DEFAULTS = {
 }
 Config = namedtuple("Config", REQUIRED + list(DEFAULTS), defaults=DEFAULTS.values())
 WS = re.compile(r"[0-9]{1,20}")
+SIZE = re.compile(r"[0-9]{1,15}")  # from the guest, and converting a longer one costs seconds
 
 
 def load_config(path):
@@ -526,12 +527,17 @@ class Manager:
     def _make_room(self):
         """Ends the VM that has been idle for longest if every slot is taken. Needs placing."""
         with self.mu:
+            ending = [vm for vm in self.vms.values() if vm.why]
             idle = sorted(
-                (vm for vm in self.vms.values() if not vm.busy), key=lambda vm: vm.used_at
+                (vm for vm in self.vms.values() if not vm.why and not vm.busy),
+                key=lambda vm: vm.used_at,
             )
             full = len(self.vms) >= self.cfg.max_vms
         if not full:
             return
+        for vm in ending:  # it may have let go of its disk since somebody last looked
+            if self._end(vm, vm.why):
+                return
         for vm in idle:
             if self.turns[vm.ws].acquire(blocking=False):
                 try:
@@ -542,7 +548,7 @@ class Manager:
                     return
                 finally:
                     self.turns[vm.ws].release()
-        raise Refused(409, "all_busy")
+        raise Refused(503, "disk_in_use") if ending else Refused(409, "all_busy")
 
     def _start_net(self, ws):
         """The network of the VM has to listen before vfkit starts."""
@@ -809,7 +815,7 @@ def handle(manager, call, raw):
             "files": [
                 {"name": name, "size": int(size), "changed": changed}
                 for size, changed, name in rows
-                if size.isdigit()
+                if SIZE.fullmatch(size)
             ]
         }
     if call == "stop":
