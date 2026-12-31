@@ -2299,6 +2299,7 @@ class DiscordCodexClient(discord.Client):
             x_seen: dict[str, str] = {}  # same for X searches: each one is a Grok session
             scanned: dict[Path, str] = {}  # card scans of this answer, by image
             unread_rounds = 0  # in a row that bring nothing new
+            fetches = 0
             rounds: set[str] = set()  # each request with its results
             while unread_rounds < computer.MAX_BROKEN:
                 step, waited = computer.asked(result.text), False
@@ -2378,9 +2379,12 @@ class DiscordCodexClient(discord.Client):
                         body = f"（與稍早完全相同的查詢，沿用當時的結果）\n{body}"
                     blocks.append(apis.render_result(name, path, body))
                 extra: list[Path] = []
-                for i, (url, render) in enumerate(urls):
+                for url, render in urls:
+                    # A directory each: every round's page has a file called page.jpg, and the
+                    # computer reads it only at its next step.
+                    fetches += 1
                     fetched, shots = await fetch_or_render(
-                        url, self.config, link_dir / f"fetch{i}", render
+                        url, self.config, link_dir / f"fetch{fetches}", render
                     )
                     blocks.append(f'<LINK url="{url}">\n{fetched}\n</LINK>')
                     extra.extend(shots)

@@ -212,6 +212,20 @@ async def test_the_same_page_with_its_picture_is_no_news(
     assert "/work/in/page.jpg" in model.asked[1][0]
 
 
+async def test_pages_from_two_rounds_keep_their_own_picture(manager, ask, monkeypatch) -> None:
+    async def page(url, config, into, render):
+        into.mkdir(parents=True, exist_ok=True)
+        (into / "page.jpg").write_bytes(url.encode())
+        return url, [into / "page.jpg"]
+
+    monkeypatch.setattr(bot_module, "fetch_or_render", page)
+    first, second = "https://one.example/", "https://two.example/"
+    fetches = [f'<fetch url="{url}" render="1"/>' for url in (first, second)]
+    await ask(Model(*fetches, "<run>ls in</run>", "done"))
+    assert manager.files["in/page.jpg"] == first.encode()
+    assert manager.files["in/page-2.jpg"] == second.encode()
+
+
 @pytest.mark.parametrize("what_changes", ["output", "time"])
 async def test_a_model_may_wait_with_the_same_command(
     manager, ask, monkeypatch, what_changes
