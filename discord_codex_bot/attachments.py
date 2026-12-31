@@ -145,10 +145,11 @@ def extract_text(path: Path, max_chars: int, max_pdf_pages: int = 50) -> str:
     return text if len(text) <= max_chars else f"{text[:max_chars]}\n[已截斷至 {max_chars} 字]"
 
 
-def request_dir(config: Config) -> Path:
+def request_dir(config: Config, root: Path | None = None) -> Path:
     """A fresh per-request directory, kept from the sweep until removed with remove_dir."""
-    config.attachment_dir.mkdir(parents=True, exist_ok=True)
-    path = Path(tempfile.mkdtemp(prefix=REQUEST_DIR_PREFIX, dir=config.attachment_dir))
+    root = root or config.attachment_dir
+    root.mkdir(parents=True, exist_ok=True)
+    path = Path(tempfile.mkdtemp(prefix=REQUEST_DIR_PREFIX, dir=root))
     LIVE.add(path.name)
     return path
 
@@ -165,6 +166,11 @@ def remove_dir(path: Path | None) -> None:
 
 def generated_images_root(config: Config) -> Path:
     return config.codex_home / "generated_images"
+
+
+def agent_files_root(config: Config) -> Path:
+    """On disk: what a task delivers has no limit, and the /tmp that all requests share is small."""
+    return config.codex_home / "agent-files"
 
 
 def sweep_stale(
@@ -199,7 +205,9 @@ async def sweep_forever(config: Config) -> None:
     )
     max_age = longest + interval
     while True:
-        removed = sweep_stale(config.attachment_dir, max_age, prefix=REQUEST_DIR_PREFIX, keep=LIVE)
+        removed = 0
+        for root in (config.attachment_dir, agent_files_root(config)):
+            removed += sweep_stale(root, max_age, prefix=REQUEST_DIR_PREFIX, keep=LIVE)
         removed += sweep_stale(generated_images_root(config), max_age)
         if removed:
             LOGGER.info("Swept %d stale attachment/generated-image directories", removed)

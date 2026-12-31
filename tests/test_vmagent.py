@@ -13,6 +13,7 @@ import discord
 import pytest
 
 from discord_codex_bot import vmagent
+from discord_codex_bot.attachments import agent_files_root
 from discord_codex_bot.backends import BackendUnavailable
 from discord_codex_bot.bot import DiscordCodexClient
 from discord_codex_bot.codex import CodexResult
@@ -175,7 +176,8 @@ async def test_a_task_runs_commands_until_the_answer(manager, config) -> None:
     assert message.edits[-1][0].startswith("✅ 完成") and "1 步" in message.edits[-1][0]
     assert message.edits[-1][1] is None  # no button is left
     assert not manager.named("stop")  # the VM stays for a next task until it is idle
-    assert not list(config.attachment_dir.iterdir())
+    assert not list(agent_files_root(config).iterdir())
+    assert not config.attachment_dir.exists()  # nothing goes into the small shared /tmp
 
 
 async def test_member_text_and_output_cannot_forge_a_message_tag(manager, config) -> None:
@@ -208,7 +210,7 @@ async def test_images_are_deleted_once_the_model_has_seen_them(manager, config) 
 
     class Watching(Model):
         async def __call__(self, via, text, images, resume):
-            on_disk.append(len(list(config.attachment_dir.rglob("look-*"))))
+            on_disk.append(len(list(agent_files_root(config).rglob("look-*"))))
             return await super().__call__(via, text, images, resume)
 
     look = "<look>a.png</look>"
@@ -377,7 +379,7 @@ async def test_a_second_stop_does_not_cut_the_first_one_short(manager, config, m
     may_stop.set()
     await task
     assert stopped == ["5"] and message.edits[-1][0].startswith("⛔")
-    assert not list(config.attachment_dir.iterdir()) and not tasks.running
+    assert not list(agent_files_root(config).iterdir()) and not tasks.running
 
 
 async def test_the_third_task_waits(manager, config) -> None:

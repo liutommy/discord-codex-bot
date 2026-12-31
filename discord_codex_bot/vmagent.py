@@ -23,7 +23,7 @@ from pathlib import Path, PurePosixPath
 import aiohttp
 import discord
 
-from .attachments import remove_dir, request_dir
+from .attachments import agent_files_root, remove_dir, request_dir
 from .backends import CODEX, BackendUnavailable, Resolved, parse_choice, resolve, split_stored
 from .codex import BackendError, CodexResult, defang
 from .config import Config
@@ -406,7 +406,7 @@ async def work(vm: VM, job: Assignment, chat: Chat, status: Status, into: Path) 
     while True:
         status.next()
         reply = await chat.say(text, images)
-        for image in images:  # up to 32 MB a step, in the /tmp that all requests share
+        for image in images:  # the model has seen them
             image.unlink(missing_ok=True)
         commands, looks = RUN_TAG.findall(reply), LOOK_TAG.findall(reply)
         if not ANY_TAG.search(reply):
@@ -476,7 +476,7 @@ async def collect(vm: VM, before: dict, limit: int, into: Path) -> tuple[list[Pa
         target = into / PurePosixPath(name).name
         try:
             await asyncio.to_thread(target.write_bytes, await vm.get(f"out/{name}"))
-        except (VMError, OSError) as error:  # changed since, a name too long, /tmp full
+        except (VMError, OSError) as error:  # changed since, a name too long, disk full
             LOGGER.warning("Agent file not collected: %s", type(error).__name__)
             target.unlink(missing_ok=True)
             left.append(name)
@@ -542,7 +542,7 @@ class AgentTasks:
         status = Status()
         painter = asyncio.create_task(paint(message, status, view))
         vm = VM(self.config, job.member)
-        into = request_dir(self.config)
+        into = request_dir(self.config, agent_files_root(self.config))
         end = "❌ 任務失敗。請通知 Bot 管理者查看 container log。"
         try:
             async with self.slots:
