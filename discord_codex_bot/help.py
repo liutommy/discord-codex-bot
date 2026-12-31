@@ -30,9 +30,9 @@ COMMAND_GUIDE: dict[str, tuple[str, list[str]]] = {
         ["/{p}-status"],
     ),
     "-model": (
-        "選你要用的模型：provider（Grok／Codex／Antigravity／OpenRouter／OrcaRouter／地端模型）"
+        "選你要用的模型：provider（{providers}）"
         "→ model（打字會自動篩選；OpenRouter、OrcaRouter 只列免費模型）→ effort（這個模型的預設"
-        "強度）。只選 provider 就用它的預設模型（OpenRouter、OrcaRouter、地端模型要選 model）；"
+        "強度）。只選 provider 就用它的預設模型（沒有預設模型的來源要選 model）；"
         "全部留空＝"
         "查看目前設定；clear 回到伺服器預設（{default}）。換模型後下一題會新開對話。"
         "Antigravity 的模型強度最高到 High（GPT-OSS 固定 Medium），"
@@ -274,8 +274,7 @@ FEATURES: list[str] = [
     "Reddit、Streamable 等會抓下來看；長片會先回「🎬 處理中」再改成正式答案。",
     "**模型來源**：Grok（會自己用 X 搜尋查貼文與帳號；看得到 PNG／JPEG 圖，"
     "GIF／WebP 改由 Codex 回答）、Codex、Antigravity（Gemini／Claude）、"
-    "OpenRouter 與 OrcaRouter 的免費模型、伺服器自己跑的地端模型（有開才會列出；"
-    "和畫圖共用一張顯卡，要排隊時會顯示前面還有幾個，隊伍滿了請稍後再試）；"
+    "OpenRouter 與 OrcaRouter 的免費模型{local}；"
     "伺服器預設用 {default}。免費模型可能不穩或下架，回錯就換一個。",
     "**記憶**分個人與伺服器兩層，另有管理者維護的永久記憶；Bot 會在需要時自己查閱。"
     "每週還會從你最近幾段對話推測出「（推測）」開頭的個人記憶，從多位成員都提到的事整理出"
@@ -342,19 +341,27 @@ EMOJI_REPLY_FEATURE = (
 )
 
 
+# In the model-source line while LOCAL_LLM_URL is set.
+LOCAL_SOURCE = (
+    "、伺服器自己跑的地端模型（和畫圖共用一張顯卡，要排隊時會顯示前面還有幾個，隊伍滿了請稍後再試）"
+)
+
+
 def _features(
     image_order: str,
     emoji: bool = False,
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    local: bool = False,
 ) -> list[str]:
     """The ability list; with routing on (`image_order` names the image list, from
     config/routing.json) it also explains automatic model choice, with emoji on how the
     server's own emoji are read, with `emoji_reply` too that answers use them, and with the
     image service (`image`) that the Bot draws, with the card service (`cards`) that it
-    recognises Yu-Gi-Oh cards in images."""
-    features = list(FEATURES)
+    recognises Yu-Gi-Oh cards in images. The local model is named only while it is on
+    (`local`)."""
+    features = [f.replace("{local}", LOCAL_SOURCE if local else "") for f in FEATURES]
     if image_order:
         features.append(ROUTING_FEATURE.replace("{image}", image_order))
     if image:
@@ -381,22 +388,25 @@ def render_guide(
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    local: bool = False,
+    providers: str = "",
 ) -> str:
     """The member-facing guide for /<prefix>-help, in registered-command order. `default`
-    is DEFAULT_MODEL as members read it; it is configuration, so never written in the text."""
+    is DEFAULT_MODEL as members read it and `providers` the sources /model offers; both are
+    configuration, so never written in the text."""
     p = prefix
     blocks = [f"**/{p} 指令說明**"]
     for name in registered:
         suffix = name.removeprefix(prefix)
         summary, examples = COMMAND_GUIDE[suffix]
-        lines = [f"**/{name}**", _fill(summary, p, default)]
+        lines = [f"**/{name}**", _fill(summary, p, default).replace("{providers}", providers)]
         lines += [f"　`{_fill(example, p, default)}`" for example in examples]
         blocks.append("\n".join(lines))
     blocks.append(
         "**不用指令也能做的事**\n"
         + "\n".join(
             f"・{_fill(f, p, default)}"
-            for f in _features(image_order, emoji, emoji_reply, image, cards)
+            for f in _features(image_order, emoji, emoji_reply, image, cards, local)
         )
     )
     return "\n\n".join(blocks)
@@ -411,6 +421,7 @@ def render_sheet(
     emoji_reply: bool = False,
     image: bool = False,
     cards: bool = False,
+    local: bool = False,
 ) -> str:
     """The compact sheet injected into the model's prompt: one line per command plus the
     feature list, Markdown stripped so it reads as facts rather than formatting."""
@@ -422,7 +433,7 @@ def render_sheet(
         "其他用法："
         + " ".join(
             _fill(f, prefix, default).replace("**", "")
-            for f in _features(image_order, emoji, emoji_reply, image, cards)
+            for f in _features(image_order, emoji, emoji_reply, image, cards, local)
         )
     )
     return "\n".join(lines)

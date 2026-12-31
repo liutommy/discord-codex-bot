@@ -172,8 +172,9 @@ def _backend(stored: str) -> str:
 
 async def model_get(client: Any, args: dict) -> dict:
     stored = client.memory.get_model(args["guild"], args["user"])
-    current = stored or client.config.default_model
-    origin = "" if stored else "（預設）"
+    own = client._own_model(args["guild"], args["user"])
+    current = own or client.config.default_model
+    origin = "" if own else "（預設）"
     text = f"目前{origin}：{client._describe(*split_stored(current))}"
     return {"text": text, "stored": stored or None}
 
@@ -186,6 +187,8 @@ async def model_set(client: Any, args: dict) -> dict:
     if provider is None and value is None and effort is None:
         raise Rejected("要給 --provider、--value 或 --effort 至少一個")
     saved, why = await client._change_model(guild, user, provider, value, effort)
+    if client._router_off(provider, value):
+        raise Rejected(why)
     if not saved and value is None:
         raise Rejected(f"{why}，請用 --value 指定模型")
     if not saved:

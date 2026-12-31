@@ -142,6 +142,13 @@ ROUTERS: dict[str, Router] = {
 OPENROUTER_ROUTER = ROUTERS["openrouter"]
 
 
+def offered(backend: str, config: Config) -> bool:
+    """False for a router switched off here (its key, or the local server's URL, is unset);
+    True for every other backend, whose own checks apply."""
+    router = ROUTERS.get(backend)
+    return router is None or router.enabled(config)
+
+
 @dataclass(frozen=True, slots=True)
 class Model:
     id: str

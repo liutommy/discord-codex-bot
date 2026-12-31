@@ -305,6 +305,15 @@ async def test_model_set_checks_values_like_the_slash_command(bot, server, monke
     assert loads and bot.memory.get_model(GUILD, MEMBER) == "openrouter:t/text:free|low"
     assert (await _ok(server, "model.get", **member))["text"].startswith("目前：OpenRouter")
 
+    # Switched off: refused by name, and shown as what answers now; the choice itself stays.
+    bot.config = replace(bot.config, openrouter_api_key="")
+    for asked in ({"provider": "openrouter"}, {"value": "openrouter:t/text:free"}):
+        refused = await _refused(server, "model.set", **member, **asked)
+        assert "沒有開放OpenRouter" in refused and "--value" not in refused
+    shown = await _ok(server, "model.get", **member)
+    assert shown["text"].startswith("目前（預設）：")
+    assert shown["stored"] == "openrouter:t/text:free|low"
+
     assert (await _ok(server, "model.clear", **member))["cleared"] is True
     assert bot.memory.get_model(GUILD, MEMBER) == ""
     assert (await _ok(server, "model.clear", **member))["cleared"] is False
