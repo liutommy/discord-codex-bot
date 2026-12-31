@@ -79,3 +79,8 @@ DCB_IMG_RELAY_PORT=
 # this port. Must equal that instance's DCB_LLM_RELAY_LISTEN_PORT and differ from both ports
 # above; integer 1024-65535. Empty = no rule for it.
 DCB_CARD_RELAY_PORT=
+# Relay to the manager of the members' virtual machines (agentvm/README.md): a further instance of
+# dcb-llm-relay.py keeps listeners on 172.31.254.1 at this port. Must equal that instance's
+# DCB_LLM_RELAY_LISTEN_PORT and differ from the ports above; integer 1024-65535. Empty = no rule
+# for it.
+DCB_AGENT_RELAY_PORT=

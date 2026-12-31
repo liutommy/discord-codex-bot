@@ -2255,7 +2255,10 @@ async def test_every_registered_command_has_a_guide_entry_and_vice_versa(client)
     from discord_codex_bot.help import COMMAND_GUIDE
 
     prefix = client.config.command_prefix
-    bot = DiscordCodexClient(replace(client.config, image_gen_url="http://h"))  # registers -image
+    config = replace(  # registers -image and -agent
+        client.config, image_gen_url="http://h", agent_vm_url="http://h", agent_vm_secret="s"
+    )
+    bot = DiscordCodexClient(config)
     try:
         registered = {c.name.removeprefix(prefix) for c in bot.tree.get_commands()}
     finally:

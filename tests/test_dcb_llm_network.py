@@ -1,7 +1,7 @@
 """The host relays' machine side: compose.yaml's llm network, the DCB-INPUT rules dcb-firewall adds
-for DCB_LLM_RELAY_PORT, DCB_IMG_RELAY_PORT and DCB_CARD_RELAY_PORT, and dcb-probe's subnet
-check. dcb-firewall and dcb-probe need root, iptables and docker, so the pieces are exercised on
-their own."""
+for DCB_LLM_RELAY_PORT, DCB_IMG_RELAY_PORT, DCB_CARD_RELAY_PORT and DCB_AGENT_RELAY_PORT, and
+dcb-probe's subnet check. dcb-firewall and dcb-probe need root, iptables and docker, so the pieces
+are exercised on their own."""
 
 from __future__ import annotations
 
@@ -25,7 +25,10 @@ def _function(text: str, name: str) -> str:
 
 
 def _firewall_rules(
-    port: str | None, img: str | None = None, card: str | None = None
+    port: str | None,
+    img: str | None = None,
+    card: str | None = None,
+    agent: str | None = None,
 ) -> subprocess.CompletedProcess:
     text = FIREWALL.read_text()
     relay = text[text.index("# --- host service relays ---") : text.index("# --- WAN IP ---")]
@@ -35,6 +38,7 @@ def _firewall_rules(
         + (f"DCB_LLM_RELAY_PORT={port}\n" if port is not None else "")
         + (f"DCB_IMG_RELAY_PORT={img}\n" if img is not None else "")
         + (f"DCB_CARD_RELAY_PORT={card}\n" if card is not None else "")
+        + (f"DCB_AGENT_RELAY_PORT={agent}\n" if agent is not None else "")
         + 'BLOCK4="10.0.0.0/8 172.16.0.0/12"\nwan=203.0.113.9\n'
         + "DCB_POOL_NETS=172.30.0.0/16\nDCB_BIP_NET=172.31.255.0/24\n"
         + relay
@@ -137,6 +141,7 @@ def test_the_relay_ports_are_documented_and_empty_by_default() -> None:
     assert "\nDCB_LLM_RELAY_PORT=\n" in defaults
     assert "\nDCB_IMG_RELAY_PORT=\n" in defaults
     assert "\nDCB_CARD_RELAY_PORT=\n" in defaults
+    assert "\nDCB_AGENT_RELAY_PORT=\n" in defaults
 
 
 def test_the_card_relay_port_adds_its_own_rule() -> None:
@@ -167,6 +172,29 @@ def test_a_bad_card_relay_port_fails_the_firewall(port) -> None:
     out = _firewall_rules("18081", "18082", f"'{port}'")
     assert out.returncode == 1, out.stdout
     assert "DCB_CARD_RELAY_PORT must be an integer 1024-65535" in out.stderr, out.stderr
+
+
+@pytest.mark.parametrize("others", [("18081", "18082", "18084"), ("", "", "18084"), ("", "", "")])
+def test_the_agent_relay_port_adds_its_own_rule(others) -> None:
+    out = _firewall_rules(*others, "18087")
+    assert out.returncode == 0, out.stderr
+    rules = [r for r in _input_chain(out.stdout) if BRIDGE in r]
+    assert rules == [_allow(port) for port in (*others, "18087") if port], rules
+
+
+@pytest.mark.parametrize("others", [("18087", "", ""), ("", "18087", ""), ("", "", "18087")])
+def test_the_agent_relay_port_must_differ_from_the_others(others) -> None:
+    out = _firewall_rules(*others, "18087")
+    assert out.returncode == 1, out.stdout
+    assert "DCB_AGENT_RELAY_PORT must differ" in out.stderr, out.stderr
+    assert "*filter" not in out.stdout
+
+
+@pytest.mark.parametrize("port", ["80", "65536", "18087x"])
+def test_a_bad_agent_relay_port_fails_the_firewall(port) -> None:
+    out = _firewall_rules("", "", "18084", f"'{port}'")
+    assert out.returncode == 1, out.stdout
+    assert "DCB_AGENT_RELAY_PORT must be an integer 1024-65535" in out.stderr, out.stderr
 
 
 def _top_level(compose: str, section: str) -> dict[str, list[str]]:

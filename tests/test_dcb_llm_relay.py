@@ -622,19 +622,20 @@ def test_the_llm_server_cannot_download_a_model_a_request_names() -> None:
     assert plist["ProgramArguments"][1:3] == ["--host", "127.0.0.1"]
 
 
-def test_the_card_relay_plist_and_config_are_their_own_instance() -> None:
+@pytest.mark.parametrize("name", ["card", "agent"])
+def test_a_service_relay_plist_and_config_are_their_own_instance(name) -> None:
     import plistlib
 
     llm = plistlib.loads((RELAY.parent / "com.example.dcb-llm-relay.plist").read_bytes())
-    card = plistlib.loads((RELAY.parent / "com.example.dcb-card-relay.plist").read_bytes())
-    assert card["ProgramArguments"] == [
+    ours = plistlib.loads((RELAY.parent / f"com.example.dcb-{name}-relay.plist").read_bytes())
+    assert ours["ProgramArguments"] == [
         *llm["ProgramArguments"],
-        "__HOME__/.config/dcb-llm-relay/card.config",
+        f"__HOME__/.config/dcb-llm-relay/{name}.config",
     ]
-    assert card["Label"] == "com.example.dcb-card-relay"
-    assert "dcb-card-relay" in card["StandardErrorPath"]
+    assert ours["Label"] == f"com.example.dcb-{name}-relay"
+    assert f"dcb-{name}-relay" in ours["StandardErrorPath"]
     own = ("Label", "ProgramArguments", "StandardOutPath", "StandardErrorPath")
-    assert {k: v for k, v in card.items() if k not in own} == {
+    assert {k: v for k, v in ours.items() if k not in own} == {
         k: v for k, v in llm.items() if k not in own
     }
 
@@ -644,9 +645,10 @@ def test_the_card_relay_plist_and_config_are_their_own_instance() -> None:
             line.split("=", 1) for line in text.splitlines() if line and not line.startswith("#")
         )
 
-    lines, llm_lines = keys("dcb-card-relay.config.example"), keys("dcb-llm-relay.config.example")
+    lines = keys(f"dcb-{name}-relay.config.example")
+    llm_lines = keys("dcb-llm-relay.config.example")
     assert set(lines) == set(llm_lines)
-    assert lines["DCB_LLM_RELAY_LISTEN_PORT"] == "<DCB_CARD_RELAY_PORT>"
+    assert lines["DCB_LLM_RELAY_LISTEN_PORT"] == f"<DCB_{name.upper()}_RELAY_PORT>"
     assert lines["DCB_LLM_RELAY_UPSTREAM_HOST"] == "127.0.0.1"
     assert lines["DCB_LLM_RELAY_LOG"] not in (
         llm_lines["DCB_LLM_RELAY_LOG"],

@@ -1,0 +1,30 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Template: replace com.example with your own reverse-DNS prefix (label and file name) and
+     __HOME__ with the absolute home directory; launchd expands neither ~ nor $HOME. The manager of
+     the members' virtual machines, see agentvm/README.md. Not a background process: launchd would
+     slow the machines down with it. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.example.agentvm</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/usr/bin/python3</string>
+        <string>__HOME__/agentvm/bin/manager.py</string>
+        <string>__HOME__/agentvm/config.json</string>
+    </array>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>ThrottleInterval</key>
+    <integer>30</integer>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>StandardOutPath</key>
+    <string>__HOME__/Library/Logs/agentvm.log</string>
+    <key>StandardErrorPath</key>
+    <string>__HOME__/Library/Logs/agentvm.log</string>
+</dict>
+</plist>
