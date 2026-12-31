@@ -2159,7 +2159,9 @@ class DiscordCodexClient(discord.Client):
             nonlocal thread, told
             thread = talk.thread(self._value(target), persona_off, self.talks.version)
             missed = talk.unseen(thread, record)
-            told = [t for t in missed if t.answer is not None]  # now, not when this one is done
+            budget = self.config.grok_history_chars
+            # What did not fit, or is not answered yet (now, not when this one is), is told later.
+            told = [t for t in talks.fitting(missed, budget) if t.answer is not None]
             done = computer.newest(work, REPLAYED_CHARS)
             if len(done) < len(work):
                 done.insert(0, f"(The first {len(work) - len(done)} steps are left out here.)")
@@ -2169,7 +2171,7 @@ class DiscordCodexClient(discord.Client):
                 len(talk.turns),
                 target.model,
                 "resumed" if thread else "new",
-                len(missed),
+                len(told),
                 len(work),
             )
             return await run_on(
@@ -2178,7 +2180,7 @@ class DiscordCodexClient(discord.Client):
                 **question,
                 images=[*images, *work_images[-REPLAYED_IMAGES:]],
                 resume=thread,
-                history=talks.history(missed, self.config.grok_history_chars),
+                history=talks.history(missed, budget, talk.overtaken(thread, missed)),
                 work="\n\n".join(done),
             )
 

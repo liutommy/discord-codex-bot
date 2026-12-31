@@ -144,6 +144,22 @@ async def test_a_reply_to_another_models_old_answer(client, models) -> None:
     assert models["agy"].resumed == ["", "agy-1"]
 
 
+async def test_turns_without_room_are_told_with_the_next_request(client, models) -> None:
+    client.config = replace(client.config, grok_history_chars=1_500)
+    choose(client, CODEX)
+    await say(client, "舊題" + "x" * 1_000)
+    await say(client, "新題" + "y" * 1_000)
+    choose(client, AGY)
+    agy = models["agy"]
+    await say(client, "三")
+    assert "新題" in agy.shown[0] and "舊題" not in agy.shown[0]
+    assert "(1 earlier turns are left out here.)" in agy.shown[0]
+    await say(client, "四")
+    assert agy.resumed[1] and "舊題" in agy.shown[1] and "新題" not in agy.shown[1]
+    await say(client, "五")
+    assert "舊題" not in agy.shown[2]  # once is enough
+
+
 async def test_a_lost_thread_starts_again_with_the_whole_conversation(client, models) -> None:
     codex = models["codex"]
     choose(client, CODEX)
@@ -349,6 +365,20 @@ def test_history_puts_every_answer_before_any_step() -> None:
     # Not even for every turn.
     assert history([old, new], 90).startswith("(1 earlier turns are left out here.)")
     assert history([], 100) == ""
+
+
+def test_turns_a_thread_gets_late_are_told_as_earlier_ones() -> None:
+    one, two, three = (Turn(text, 5, answer=f"答{text}") for text in ("甲", "乙", "丙"))
+    two.held = ["c1"]
+    talk = Talk("t", turns=[one, two, three, now := Turn("丁", 5)])
+    missed = talk.unseen("c1", now)
+    assert missed == [one, three] and talk.overtaken("c1", missed) == 1
+    text = history(missed, 1_000, 1)
+    order = ("came before", "甲", "came after", "丙")
+    assert sorted(order, key=text.index) == list(order)
+    # The early one has no room: nothing is out of order then.
+    assert "came" not in history(missed, len("[成員 5]\n丙答丙") + 2, 1)
+    assert talk.overtaken("", talk.unseen("", now)) == 0
 
 
 def test_a_question_longer_than_the_budget_is_cut_in_the_middle() -> None:

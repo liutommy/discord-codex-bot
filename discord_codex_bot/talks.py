@@ -101,6 +101,13 @@ class Talk:
         at = next(n for n, turn in enumerate(self.turns) if turn is before)
         return [t for t in self.turns[:at] if not thread_id or thread_id not in t.held]
 
+    def overtaken(self, thread_id: str, turns: Sequence[Turn]) -> int:
+        """How many of `turns` came before something that `thread_id` holds already: turns that
+        did not fit in an earlier request, or that were still being answered then."""
+        latest = max((n for n, t in enumerate(self.turns) if thread_id in t.held), default=-1)
+        before = {id(turn) for turn in self.turns[: latest + 1]}
+        return sum(id(turn) in before for turn in turns)
+
     def finish(
         self, turn: Turn, answer: str, model: str, thread: Thread, told: Sequence[Turn]
     ) -> None:
@@ -205,9 +212,13 @@ def step_text(said: str, got: str) -> str:
     return f"<YOUR_STEP>\n{said}\n</YOUR_STEP>\n{got}" if said else got
 
 
-def history(turns: Sequence[Turn], budget: int) -> str:
-    """The turns within `budget` characters: first every question with its answer, from the latest
-    back, then the steps in the room that is left."""
+def fitting(turns: Sequence[Turn], budget: int) -> Sequence[Turn]:
+    """The turns that `history` has room for: the latest ones."""
+    return turns[len(turns) - len(_kept(turns, budget)[0]) :]
+
+
+def _kept(turns: Sequence[Turn], budget: int) -> tuple[list[tuple[Turn, str, str]], int]:
+    """Every question with its answer that fits, from the latest back, and the room left."""
     kept: list[tuple[Turn, str, str]] = []
     room = budget
     for turn in reversed(turns):
@@ -220,6 +231,14 @@ def history(turns: Sequence[Turn], budget: int) -> str:
             size = room
         kept.append((turn, asked, answered))
         room -= size
+    return kept, room
+
+
+def history(turns: Sequence[Turn], budget: int, overtaken: int = 0) -> str:
+    """The turns within `budget` characters: first every question with its answer, from the latest
+    back, then the steps in the room that is left. The first `overtaken` of them came before
+    something that the reader knows already (Talk.overtaken), and it is told so."""
+    kept, room = _kept(turns, budget)
     parts: list[str] = []
     for turn, asked, answered in kept:
         steps: list[str] = []
@@ -234,6 +253,11 @@ def history(turns: Sequence[Turn], budget: int) -> str:
         if missing:
             steps.insert(0, f"({missing} earlier steps of this answer are left out here.)")
         parts.insert(0, "\n".join((asked, "[前輩]", *steps, answered)))
+    overtaken -= len(turns) - len(kept)
+    if overtaken > 0:
+        if overtaken < len(parts):
+            parts.insert(overtaken, "(The turns below came after what you know already.)")
+        parts.insert(0, "(The turns below came before the last ones that you know already.)")
     if len(kept) < len(turns):
         parts.insert(0, f"({len(turns) - len(kept)} earlier turns are left out here.)")
     return "\n\n".join(parts)
