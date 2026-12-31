@@ -10,7 +10,7 @@ higher of that message's band and its own (routing.decide).
 With JEV_PICK (shadow by default) the same call also asks Jev which of routing.json's
 `candidates` should answer. Shadow logs that pick beside the table's cell; on routes by it
 (routing.pick_route): never to a target weaker than the conversation's current one, only on
-the backend a type needs (live-x: Grok), and Argon or Claude only for a type with their stand-in.
+the backend a type needs (live-x: Grok), and Neon or Claude only for a type with their stand-in.
 
 A wish conversation (the wish command's thread, and every later turn of it) is not judged: it goes
 to routing.json's `wish` target (routing.wish_route), with the same stand-ins and the same
@@ -177,7 +177,7 @@ class Table:
     grok_spent: str
     live_x_without_grok: str
     claude_failed: dict[str, str]
-    argon_failed: dict[str, str]  # type -> the cell Argon replaced, for when its pool is spent
+    neon_failed: dict[str, str]  # type -> its stand-in, for when its pool is spent
     codex_five_hour: float
     codex_seven_day: float
     candidates: dict[str, Candidate] = field(default_factory=dict)  # option key -> candidate
@@ -219,8 +219,7 @@ def check_entry(entry: str) -> None:
             raise ValueError(f"routing: {entry!r} is not a Grok model with an effort")
         return
     if backend == AGY and model in AGY_FAMILIES:
-        offered = AGY_FAMILIES[model][1]
-        if ("" in offered and effort) or ("" not in offered and effort not in offered):
+        if effort not in AGY_FAMILIES[model][1]:
             raise ValueError(f"routing: {entry!r} asks for an effort {model} does not take")
         return
     raise ValueError(f"routing: {entry!r} is not a codex, grok or agy target")
@@ -239,7 +238,7 @@ def load_table(path: Path) -> Table:
             grok_spent=str(degrade["grok_spent"]),
             live_x_without_grok=str(degrade["live_x_without_grok"]),
             claude_failed={str(k): str(v) for k, v in degrade["claude_failed"].items()},
-            argon_failed={str(k): str(v) for k, v in degrade["argon_failed"].items()},
+            neon_failed={str(k): str(v) for k, v in degrade["neon_failed"].items()},
             codex_five_hour=float(degrade["codex_quota"]["five_hour_percent"]),
             codex_seven_day=float(degrade["codex_quota"]["seven_day_percent"]),
             candidates=_candidates(data.get("candidates", {})),
@@ -263,7 +262,7 @@ def load_table(path: Path) -> Table:
         raise ValueError("routing: image must start with codex (the order is codex → grok → agy)")
     for name, stand_ins in (
         ("claude_failed", table.claude_failed),
-        ("argon_failed", table.argon_failed),
+        ("neon_failed", table.neon_failed),
     ):
         for kind in stand_ins:
             if kind not in (*TYPES, WISH):
@@ -275,7 +274,7 @@ def load_table(path: Path) -> Table:
         table.grok_spent,
         table.live_x_without_grok,
         *table.claude_failed.values(),
-        *table.argon_failed.values(),
+        *table.neon_failed.values(),
         *table.image,
     ]:
         check_entry(entry)
@@ -283,12 +282,12 @@ def load_table(path: Path) -> Table:
 
 
 def _check_cells(table: Table, rows: Sequence[tuple[str, Sequence[str]]]) -> None:
-    """Each row's cells, by type: an Argon or Claude cell needs its stand-in for that type, every
+    """Each row's cells, by type: a Neon or Claude cell needs its stand-in for that type, every
     cell a candidate's strength when the table has candidates, and a real target."""
     for kind, row in rows:
-        if any(is_argon(cell) for cell in row) and kind not in table.argon_failed:
+        if any(is_neon(cell) for cell in row) and kind not in table.neon_failed:
             raise ValueError(
-                f"routing: argon_failed has no stand-in for {kind!r}, which uses Argon"
+                f"routing: neon_failed has no stand-in for {kind!r}, which uses Neon"
             )
         if any(is_claude(cell) for cell in row) and kind not in table.claude_failed:
             raise ValueError(
@@ -322,7 +321,7 @@ def wish_table(path: Path) -> Table:
         grok_spent=DEFAULT_WISH,
         live_x_without_grok=DEFAULT_WISH,
         claude_failed={},
-        argon_failed={},
+        neon_failed={},
         codex_five_hour=float("inf"),
         codex_seven_day=float("inf"),
         wish=DEFAULT_WISH,
@@ -384,8 +383,8 @@ def is_claude(entry: str) -> bool:
     return value.startswith(f"{AGY}:claude-")
 
 
-def is_argon(entry: str) -> bool:
-    return split_stored(entry)[0] == f"{AGY}:gemini-4-argon"
+def is_neon(entry: str) -> bool:
+    return split_stored(entry)[0] == f"{AGY}:gemini-4-neon"
 
 
 def lower_effort(entry: str) -> str:
@@ -476,10 +475,10 @@ def wish_route(table: Table, current_route: Route | None) -> tuple[Route, str]:
 
 
 def has_stand_in(table: Table, kind: str, target: str) -> bool:
-    """Whether a target of this type has its quota stand-in: an Argon target needs
-    argon_failed[kind], a Claude target claude_failed[kind]; any other target needs none."""
-    if is_argon(target):
-        return kind in table.argon_failed
+    """Whether a target of this type has its quota stand-in: a Neon target needs
+    neon_failed[kind], a Claude target claude_failed[kind]; any other target needs none."""
+    if is_neon(target):
+        return kind in table.neon_failed
     if is_claude(target):
         return kind in table.claude_failed
     return True
@@ -490,7 +489,7 @@ def pick_route(
 ) -> tuple[Route, str]:
     """(where this message goes, why) with JEV_PICK=on; `pick` is "" when Jev's pick is missing
     or unsure. A pick is used unless the type needs another backend (live-x: Grok) or the pick
-    is Argon or Claude without that type's stand-in; then the table's cell stands in for it.
+    is Neon or Claude without that type's stand-in; then the table's cell stands in for it.
     Either way the conversation never moves to a weaker target than its current one, unless
     its current one is not on the backend the type needs or has no stand-in for the type.
     chat keeps a running conversation where it is, as in decide; the band recorded is

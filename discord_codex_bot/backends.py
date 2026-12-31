@@ -22,19 +22,20 @@ ROUTER_LABELS = {OPENROUTER: "OpenRouter", ORCAROUTER: "OrcaRouter", LOCAL: "地
 BACKEND_LABELS = {CODEX: "Codex", GROK: "Grok", AGY: "Antigravity", **ROUTER_LABELS}
 
 # agy bakes the reasoning effort into the model slug (`-high/-medium/-low`); `--effort` is only
-# accepted when it repeats that suffix, and gpt-oss takes no effort at all. Members therefore
-# pick a *family* here and the shared `effort` option is mapped onto a legal slug per family.
+# accepted when it repeats that suffix. Members therefore pick a *family* here and the shared
+# `effort` option is mapped onto a legal slug per family.
 # family value -> (label, {effort: slug})  — an effort missing from the map falls back to the
-# family's strongest listed level (xhigh/max become high; Hydrogen has xhigh, so max becomes
-# xhigh there). The list follows `agy models`
-# (2026-10-16: Argon, 3.8 Flash, Claude Sonnet / Opus 5.5, gpt-oss; 2026-11-13: Gemini 4
-# Hydrogen replaces 3.8 Flash, see RENAMED).
+# family's strongest listed level (xhigh/max become high for Claude; the Gemini families have
+# xhigh, so max becomes xhigh there). Every family must be in `agy models`: agy refuses any other
+# with an error that does not fall back. Argon and gpt-oss left it by 2026-12-31 (see RENAMED).
 AGY_FAMILIES: dict[str, tuple[str, dict[str, str]]] = {
-    # Its own small weekly pool (no 5h window), apart from the Gemini one; routing.json's
-    # argon_failed says where a question goes when it is spent.
-    "gemini-4-argon": (
-        "Gemini 4 Argon",
-        {lvl: f"gemini-4-argon-{lvl}" for lvl in ("low", "medium", "high")},
+    "gemini-4-neon": (
+        "Gemini 4 Neon",
+        {lvl: f"gemini-4-neon-{lvl}" for lvl in ("low", "medium", "high", "xhigh")},
+    ),
+    "gemini-helium": (
+        "Gemini Helium",
+        {lvl: f"gemini-helium-{lvl}" for lvl in ("low", "medium", "high", "xhigh")},
     ),
     "gemini-4-hydrogen": (
         "Gemini 4 Hydrogen",
@@ -48,7 +49,6 @@ AGY_FAMILIES: dict[str, tuple[str, dict[str, str]]] = {
         "Claude Opus 5.5",
         {lvl: f"claude-opus-5-5-{lvl}" for lvl in ("low", "medium", "high")},
     ),
-    "gpt-oss-120b": ("GPT-OSS 120B（固定 medium）", {"": "gpt-oss-120b-medium"}),
 }
 _ORDER = ["low", "medium", "high", "xhigh", "max"]
 _GROK_ID = re.compile(r"[A-Za-z0-9._-]{1,64}")
@@ -103,7 +103,10 @@ def openrouter_choice(model_id: str, name: str = "") -> ModelChoice:
 # Stored values name the family they were saved under: member and thread settings, routes in
 # conversation state, MODEL_CHAIN / CODEX_FALLBACK_MODEL. A replaced family is read as its
 # successor here, so those values keep working without a data migration.
-RENAMED = {f"{AGY}:gemini-3.8-flash": f"{AGY}:gemini-4-hydrogen"}
+RENAMED = {
+    f"{AGY}:gemini-3.8-flash": f"{AGY}:gemini-helium",
+    f"{AGY}:gemini-4-argon": f"{AGY}:gemini-4-neon",
+}
 
 
 def current(value: str) -> str:
@@ -298,8 +301,6 @@ def resolve(choice: ModelChoice, effort: str) -> Resolved:
     if choice.backend in ROUTER_BACKENDS:
         return Resolved(choice.backend, choice.family, effort)  # applied only if the model takes it
     _label, by_effort = AGY_FAMILIES[choice.family]
-    if "" in by_effort:
-        return Resolved(AGY, by_effort[""], "")
     if effort in by_effort:
         return Resolved(AGY, by_effort[effort], effort)
     # requested level not offered: take the closest level at or below it, else the lowest

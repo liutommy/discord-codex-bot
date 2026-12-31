@@ -49,9 +49,6 @@ USAGE = {
                      "reset_time": "2026-10-21T07:32:34Z"},
                     {"id": "3p-5h", "window": "5h", "remaining_fraction": 0.99,
                      "reset_time": "2026-10-16T08:13:48Z"}]},
-                {"name": "Gemini 4 Argon", "buckets": [
-                    {"id": "gemini-argon-wtu-weekly", "window": "weekly",
-                     "remaining_fraction": 0.15, "reset_time": "2026-10-22T03:00:00Z"}]},
             ]
         },
     },
@@ -59,9 +56,8 @@ USAGE = {
 
 
 def test_groups_follow_the_model_family() -> None:
-    assert group_of("gemini-4-argon-medium") == "gemini-argon-wtu"
-    assert group_of("claude-opus-5-5-high") == group_of("gpt-oss-120b-medium") == "3p"
-    assert group_of("gemini-4-hydrogen-low") == "gemini"
+    assert group_of("claude-opus-5-5-high") == "3p"
+    assert group_of("gemini-helium-low") == group_of("gemini-4-neon-medium") == "gemini"
 
 
 def test_a_usage_reading_says_which_pools_the_bot_may_spend() -> None:
@@ -69,9 +65,7 @@ def test_a_usage_reading_says_which_pools_the_bot_may_spend() -> None:
     quota.update(USAGE)
     assert quota.usable("gemini", NOW)
     assert not quota.usable("3p", NOW)  # 0.05% left, five days out
-    assert not quota.usable("gemini-argon-wtu", NOW)  # 15% left, six days out: under 20%
-    assert quota.usable("gemini-argon-wtu", datetime(2026, 10, 21, 12, tzinfo=UTC))  # < 24h
-    assert AgyQuota(20.0).usable("gemini-argon-wtu", NOW)  # nothing read yet: do not block
+    assert AgyQuota(20.0).usable("3p", NOW)  # nothing read yet: do not block
 
 
 def test_a_spent_pool_stays_spent_until_its_reset() -> None:
@@ -81,8 +75,8 @@ def test_a_spent_pool_stays_spent_until_its_reset() -> None:
     assert not quota.usable("gemini", NOW + timedelta(days=3))
     assert quota.usable("gemini", datetime(2026, 10, 23, 3, tzinfo=UTC))  # past its reset
     unknown = AgyQuota(20.0)
-    unknown.mark_spent("gemini-argon-wtu", NOW)  # no reading: until the next one, at least
-    assert not unknown.usable("gemini-argon-wtu", NOW + timedelta(minutes=5))
+    unknown.mark_spent("3p", NOW)  # no reading: until the next one, at least
+    assert not unknown.usable("3p", NOW + timedelta(minutes=5))
 
 
 async def test_the_usage_command_is_read_without_a_conversation(config, monkeypatch) -> None:
@@ -147,8 +141,8 @@ def test_a_reading_that_shows_nothing_new_keeps_a_spent_mark() -> None:
     assert quota.usable("3p", day_before)
 
 
-def test_only_argon_and_claude_keep_a_reserve() -> None:
-    """The owner set reserves on Argon and the 3p pool; Flash (gemini) is held back only once
+def test_only_neon_and_claude_keep_a_reserve() -> None:
+    """The owner set reserves on Neon and the 3p pool; Flash (gemini) is held back only once
     agy reports it spent."""
     low = json.loads(json.dumps(USAGE))
     low["command"]["data"]["groups"][0]["buckets"][0]["remaining_fraction"] = 0.05
