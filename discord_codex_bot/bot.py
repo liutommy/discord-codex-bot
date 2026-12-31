@@ -1836,6 +1836,7 @@ class DiscordCodexClient(discord.Client):
             emoji_reply=self.config.emoji_reply,  # read only with emoji on (_features)
             image=self.images.enabled,
             cards=cardscan.enabled(self.config),
+            computer=computer.enabled(self.config),
             sources=self._sources(),
         )
         docs = [d for d in (apis.render_doc(self.apis), cardscan.render_doc(self.config)) if d]
@@ -1852,6 +1853,7 @@ class DiscordCodexClient(discord.Client):
             emoji_reply=self.config.emoji_reply,  # read only with emoji on (_features)
             image=self.images.enabled,
             cards=cardscan.enabled(self.config),
+            computer=computer.enabled(self.config),
             sources=self._sources(),
         )
 

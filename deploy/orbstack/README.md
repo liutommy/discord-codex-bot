@@ -39,7 +39,7 @@ Mac side.
 | `mac/agentvm-deny.sh`, `mac/com.example.agentvm-deny.plist` | launchd every 2 minutes: copies the router's WAN address that `dcb-firewall` found into the `deny_file` of the members' virtual machines. |
 
 The checkout also needs a host-local `compose.override.yaml` (gitignored) that sets
-`restart: "no"` on `bot`, `searxng`, `sandbox` and `xsearch`; `dcb-up` refuses to start the stack
+`restart: "no"` on `bot`, `searxng` and `xsearch`; `dcb-up` refuses to start the stack
 otherwise. `data-refresh` already has `restart: "no"` in `compose.yaml`.
 
 ### The data-refresh service and the gates
@@ -419,6 +419,6 @@ tail ~/Library/Logs/dcb-agent-relay.log
 ```
 
 Then set `AGENT_VM_URL=http://172.31.254.1:<DCB_AGENT_RELAY_PORT>` and `AGENT_VM_SECRET` (the
-content of `secret_file`) in the checkout's `.env` and deploy. An empty `AGENT_VM_URL` removes the
-command again. A deploy does not update the manager, the network program or the image: install them
+content of `secret_file`) in the checkout's `.env` and deploy. With an empty `AGENT_VM_URL` the
+models can run nothing. A deploy does not update the manager, the network program or the image: install them
 again after a change under `agentvm/` and `launchctl kickstart -k` the manager.

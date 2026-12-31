@@ -580,3 +580,10 @@ def test_the_limits_are_those_of_the_manager() -> None:
     source = (Path(__file__).parent.parent / "agentvm" / "manager.py").read_text()
     assert f'"max_vms": {computer.MAX_RUNNING},' in source
     assert f'"max_file": {computer.MAX_FILE_BYTES:_},' in source
+
+
+def test_the_help_describes_the_computer_only_where_there_is_one(config) -> None:
+    for url in ("http://vm.test", ""):
+        client = DiscordCodexClient(replace(config, agent_vm_url=url))
+        for text in (client.help_guide(), client.help_sheet()):
+            assert ("虛擬電腦" in text) == bool(url) and "沙盒" not in text
