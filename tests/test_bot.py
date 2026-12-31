@@ -1053,7 +1053,6 @@ def client(config: Config, tmp_path) -> DiscordCodexClient:
         config,
         codex_home=tmp_path / "codex",
         permanent_memory_dir=tmp_path / "perm",
-        memory_recall_rounds=2,
     )
     return DiscordCodexClient(cfg)
 

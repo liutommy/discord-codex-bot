@@ -10,6 +10,7 @@ from pathlib import Path
 
 import discord
 
+from . import computer
 from .config import Config
 
 LOGGER = logging.getLogger(__name__)
@@ -78,18 +79,26 @@ ACCEPTED_DOCUMENTS = "PDF、純文字／Markdown／CSV、JSON／YAML／TOML／XM
 def validate_attachment(
     content_type: str | None, filename: str, size: int, config: Config
 ) -> tuple[str, str]:
-    """("image", suffix) | ("document", suffix) | ("", user-facing rejection reason)."""
+    """("image", suffix) | ("document", suffix) | ("file", suffix), one that only the member's VM
+    can read | ("", user-facing rejection reason)."""
     media_type = (content_type or "").split(";")[0].strip().lower()
     suffix = Path(filename or "").suffix.lower()
     if media_type in IMAGE_SUFFIXES:
         kind, chosen = "image", IMAGE_SUFFIXES[media_type]
     elif media_type in DOCUMENT_TYPES or media_type.startswith("text/") or suffix in CODE_SUFFIXES:
         kind, chosen = "document", DOCUMENT_TYPES.get(media_type) or suffix or ".txt"
+    elif computer.enabled(config):
+        kind, chosen = "file", suffix
     else:
         images = ", ".join(sorted(IMAGE_SUFFIXES))
         return "", f"只接受圖片（{images}）或文件（{ACCEPTED_DOCUMENTS}）。"
-    if size > config.max_attachment_bytes:
-        return "", f"附件必須小於 {config.max_attachment_bytes // 1_000_000} MB。"
+    limit = config.max_attachment_bytes
+    if computer.enabled(config):
+        limit = max(limit, computer.MAX_FILE_BYTES)
+        if size > config.max_attachment_bytes:
+            kind = "file"
+    if size > limit:
+        return "", f"附件必須小於 {limit // 1_000_000} MB。"
     return kind, chosen
 
 

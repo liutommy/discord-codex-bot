@@ -8,7 +8,7 @@ import re
 from collections.abc import Sequence
 from pathlib import Path
 
-from . import imagegen, quota
+from . import computer, imagegen, quota
 from .backends import BackendUnavailable
 from .codex import (
     MAX_PROCESS_OUTPUT_BYTES,
@@ -290,6 +290,7 @@ async def run_agy(
             speaker,
             history=history,
             image_gen=imagegen.prompt_note(config),
+            computer=computer.prompt_note(config),
             entry=entry,
             recent=recent,
         )

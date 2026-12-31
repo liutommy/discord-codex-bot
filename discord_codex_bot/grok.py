@@ -26,7 +26,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import imagegen
+from . import computer, imagegen
 from .backends import BackendUnavailable
 from .codex import CodexResult, _prompt, output_style
 from .config import Config
@@ -253,6 +253,7 @@ async def run_grok(
             speaker,
             history=parts["history"],
             image_gen=imagegen.prompt_note(config),
+            computer=computer.prompt_note(config),
             entry=entry,
             recent=recent,
         )

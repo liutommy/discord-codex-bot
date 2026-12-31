@@ -15,7 +15,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import imagegen
+from . import computer, imagegen
 from .codex import BackendError, CodexResult, _prompt, output_style
 from .config import Config, local_params
 
@@ -405,6 +405,7 @@ async def run_router(
             speaker,
             history=history,
             image_gen=imagegen.prompt_note(config),
+            computer=computer.prompt_note(config),
             entry=entry,
             recent=recent,
         )

@@ -62,7 +62,6 @@ def client(config: Config, tmp_path, monkeypatch, backends) -> DiscordCodexClien
         config,
         codex_home=tmp_path / "codex",
         permanent_memory_dir=tmp_path / "perm",
-        memory_recall_rounds=0,
         jev_enabled=True,
         default_model="grok:grok-4.7|medium",
         model_chain=CHAIN,

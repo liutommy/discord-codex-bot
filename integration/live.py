@@ -79,7 +79,6 @@ def bot_env(settings: LiveSettings, state: Path, repo: Path) -> dict[str, str]:
         "PERSONA_DIR": str(repo / "persona"),
         "PERMANENT_MEMORY_DIR": str(repo / "permanent"),
         "SEARCH_URL": "",
-        "SANDBOX_URL": "",
         # agy's usage reader would spawn a CLI the runner does not have.
         "AGY_USAGE_MINUTES": "0",
     }
