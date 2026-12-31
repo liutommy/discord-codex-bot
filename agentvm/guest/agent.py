@@ -6,10 +6,13 @@ The member's commands run as root in a chroot: the image underneath, the member'
 program stays on the read-only image, so a member who breaks their system does not break the
 channel. The wall is the VM, not the chroot.
 
-Channel:  AF_VSOCK port 1024, one connection, only from CID 2 (the host). The agent speaks first: WSAGENT2
+Channel:  AF_VSOCK port 1024, one connection, only from CID 2 (the host). The agent speaks first:
+          WSAGENT2
 Request:  u32 json_len, u32 stdin_len, json {id, op, ...}, stdin
-Reply:    REPLY header (nonce, status, a job runs, exit, truncated, quiet_s, run_s, n_out, n_err), out, err
-The host asks at least every few seconds. HOST_S without a request means that it is gone, and the VM ends.
+Reply:    REPLY header (nonce, status, a job runs, exit, truncated, quiet_s, run_s, n_out, n_err),
+          out, err
+The host asks at least every few seconds. HOST_S without a request means that it is gone, and the
+VM ends.
 """
 
 import ctypes

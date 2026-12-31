@@ -127,7 +127,7 @@ def net_argv(cfg, ws):
     ]
 
 
-# ---- questions to this Mac. An answer that does not list this process itself is a failure, not good news
+# ---- questions to this Mac. An answer that does not list this process itself is a failure
 LSOF = "/usr/sbin/lsof" if MACOS else "/usr/bin/lsof"
 TOOL_ENV = {"PATH": "/usr/bin:/bin:/usr/sbin:/sbin", "LC_ALL": "C"}
 TOOL_S = 5
@@ -212,7 +212,7 @@ PAUSE_S = 0.05
 
 
 def exchange(sock, unsent, got, want, deadline):
-    """Sends `unsent` while it reads until `got` holds `want` bytes. Returns what is still unsent."""
+    """Sends `unsent` while it reads until `got` holds `want` bytes. Returns what is left of it."""
     while len(got) < want:
         left = deadline - time.monotonic()
         if left <= 0:
@@ -229,7 +229,7 @@ def exchange(sock, unsent, got, want, deadline):
         except BlockingIOError:
             continue
         except OSError:
-            raise GuestFault("vm_gone")
+            raise GuestFault("vm_gone") from None
     return unsent
 
 
@@ -328,13 +328,16 @@ class VM:
 
 
 class Manager:
-    """`vms` holds every VM that is not proven gone, at most max_vms. Locks, always taken in this order:
-    turn(ws)   held for one request of a workspace end to end, with its boot, and for a ping or an idle end
-    placing    held while a slot is found and filled, so two workspaces cannot take the same one. A VM that has to
-               make room is taken only if its turn is free at once, so two of these never wait for each other.
+    """`vms` holds every VM that is not proven gone, at most max_vms. Locks, always taken in this
+    order:
+    turn(ws)   held for one request of a workspace end to end, with its boot, and for a ping or an
+               idle end
+    placing    held while a slot is found and filled, so two workspaces cannot take the same one.
+               A VM that has to make room is taken only if its turn is free at once, so two of
+               these never wait for each other.
     vm.ending  held by the one thread that waits for the end of this VM
-    mu         guards the tables and the disk files. Held for moments, never while waiting for a guest or a process,
-               so a stop never waits for anything but the end of the VM."""
+    mu         guards the tables and the disk files. Held for moments, never while waiting for a
+               guest or a process, so a stop never waits for anything but the end of the VM."""
 
     def __init__(self, cfg):
         self.cfg = cfg
@@ -355,7 +358,7 @@ class Manager:
         try:
             fcntl.flock(self.lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise SystemExit("another manager runs on this state dir")
+            raise SystemExit("another manager runs on this state dir") from None
         digest = hashlib.sha256()
         with open(cfg.base, "rb") as f:
             while chunk := f.read(1 << 20):
@@ -566,7 +569,7 @@ class Manager:
         try:
             net = self._start_net(ws)
         except OSError as e:
-            raise Refused(500, "vm_did_not_start", detail=str(e))
+            raise Refused(500, "vm_did_not_start", detail=str(e)) from e
         try:
             with self.mu:
                 vm = self._spawn_vfkit(ws, stops, net)
@@ -607,7 +610,7 @@ class Manager:
         except OSError as e:
             with suppress(FileNotFoundError):
                 os.unlink(self._disk(ws) + ".new")  # or it would count as a workspace
-            raise Refused(500, "vm_did_not_start", detail=str(e))
+            raise Refused(500, "vm_did_not_start", detail=str(e)) from e
         now = time.monotonic()
         vm = self.vms[ws] = VM(
             ws, disk, proc, net, born=now, heard_at=now, used_at=now, watched_at=now
@@ -656,7 +659,7 @@ class Manager:
                 self._end(
                     vm, str(fault)
                 )  # keeps the first reason: a cancel reads "stopped", not "vm_gone"
-                raise Refused(500 if vm.why == "disk_broken" else 502, vm.why)
+                raise Refused(500 if vm.why == "disk_broken" else 502, vm.why) from None
             except Refused:
                 raise
             except (
@@ -774,7 +777,7 @@ def parse(call, raw):
     try:
         json.dumps(fields, ensure_ascii=False).encode()
     except UnicodeEncodeError:
-        raise Refused(400, "bad_text")
+        raise Refused(400, "bad_text") from None
     return ws, fields
 
 
@@ -788,7 +791,7 @@ def handle(manager, call, raw):
         try:
             data = base64.b64decode(fields["data"], validate=True)
         except ValueError:
-            raise Refused(400, "bad_data")
+            raise Refused(400, "bad_data") from None
         if len(data) > manager.cfg.max_file:
             raise Refused(413, "too_big")
         manager.file(ws, "put", True, 2000, data, path=fields["path"])

@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+# ruff: noqa: E501, UP031 (shell commands kept on one line)
 """Acceptance test on the Mac: a real manager, real VMs, the real internet. About five minutes, up
 to 4 GB of memory.
 
@@ -328,7 +329,7 @@ def two(rig):
         thread.join()
     check("both filled their memory", all(done[ws]["output"] == "full\n" for ws in (A, B)), done)
     got = rig.run(
-        A, 'python3 -c "b=bytearray(3000<<20)\nfor i in range(0,len(b),4096): b[i]=1"; echo $?'
+        A, "python3 -c 'b=[]\nwhile True: b.append(b\"x\"*(16<<20))'; echo $?"
     )
     check(
         "too much memory ends the command, not the VM", got["output"].strip().endswith("137"), got
