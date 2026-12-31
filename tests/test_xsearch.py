@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import re
 import stat
 import subprocess
 import sys
@@ -151,8 +152,11 @@ def test_image_runs_a_pinned_binary_as_an_unprivileged_user() -> None:
     assert "\nUSER grok\n" in dockerfile
 
 
-AMD64_SHA = "41626a53292324140b92556b9d42ff5542e3dcd04aff85eafb8689dd4adb44fc"
-ARM64_SHA = "45b0943e736f00a249b9cf02af2be9e0749d97c09a6f55cfcf3029a1a836f23e"
+DOCKERFILE = (ROOT / "Dockerfile").read_text()
+AMD64_SHA, ARM64_SHA = (
+    re.search(rf"^ARG GROK_SHA256_{arch}=([0-9a-f]{{64}})$", DOCKERFILE, re.M)[1]
+    for arch in ("AMD64", "ARM64")
+)
 
 
 def _pick(target: str) -> subprocess.CompletedProcess[str]:
@@ -166,7 +170,7 @@ def _pick(target: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_each_architecture_gets_its_own_pinned_grok_build() -> None:
-    # amd64 is the build the Bot has always run; Apple Silicon gets the aarch64 one
+    assert AMD64_SHA != ARM64_SHA
     assert _pick("amd64").stdout.split() == ["x86_64", AMD64_SHA]
     assert _pick("arm64").stdout.split() == ["aarch64", ARM64_SHA]
     unknown = _pick("riscv64")

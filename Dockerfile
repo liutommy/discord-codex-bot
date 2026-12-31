@@ -56,16 +56,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl ca-certifi
 # Copying / also chowns /opt itself; the last RUN gives it back to root.
 COPY --from=files --chown=1000:1000 / /
 
-# Antigravity CLI (second backend). Installed for the runtime user; the installer fetches the
-# current release at every build and self-update is disabled at runtime
-# (AGY_CLI_DISABLE_AUTO_UPDATE). /home/node/.gemini is a named volume; creating it here (owned by
-# 1000) makes Docker seed a fresh volume with that ownership instead of root's.
+# Antigravity CLI (second backend). The pinned release, not the official installer, which always
+# takes the newest one; self-update is disabled at runtime (AGY_CLI_DISABLE_AUTO_UPDATE). The
+# release is "<version>-<build>", as in the download URL; `scripts/cli_versions.py` updates it with
+# both checksums. Declared here and not at the top: a new value rebuilds every later layer.
+ARG AGY_RELEASE=1.6.7-6098544143237120
+ARG AGY_SHA512_AMD64=2de21550d8eebf98b21e7c5bbb430dadece3dc66a1ae021cab3feeab2fe42b76fc5729f446f4d7158f645225034b78465dcbdbcda4b7cab20500744de58fba6b
+ARG AGY_SHA512_ARM64=07912ba513449f8804faf28dccf258482a104121f1c661f517f61dba1518533abcccef3451ef7b0463648a7260745ef2f088964a1c2de82d9727aacbab57eddd
+ARG TARGETARCH
+
+# /home/node/.gemini is a named volume; creating it here (owned by 1000) makes Docker seed a
+# fresh volume with that ownership instead of root's.
 # The Codex working directories live in the named volume, because the persona they are composed
 # from can be replaced at runtime and the image's filesystem is read-only. The generated-data
 # mount point is created owned by 1000 for the same reason as .gemini: data-refresh writes there.
-RUN mkdir -p /home/node \
-    && HOME=/home/node bash -c 'curl -fsSL https://antigravity.google/cli/install.sh | bash' \
-    && /home/node/.local/bin/agy --version \
+RUN mkdir -p /home/node/.local/bin \
+    && case "${TARGETARCH:-$(dpkg --print-architecture)}" in \
+         amd64) file=linux-x64/cli_linux_x64.tar.gz sum="${AGY_SHA512_AMD64}" ;; \
+         arm64) file=linux-arm/cli_linux_arm64.tar.gz sum="${AGY_SHA512_ARM64}" ;; \
+         *) echo "no Antigravity build for this architecture" >&2; exit 1 ;; \
+       esac \
+    && curl -fsSL "https://storage.googleapis.com/antigravity-public/antigravity-cli/${AGY_RELEASE}/${file}" -o /tmp/agy.tar.gz \
+    && echo "${sum}  /tmp/agy.tar.gz" | sha512sum -c - \
+    && tar -xzf /tmp/agy.tar.gz -C /home/node/.local/bin antigravity \
+    && mv /home/node/.local/bin/antigravity /home/node/.local/bin/agy \
+    && rm /tmp/agy.tar.gz \
+    && HOME=/home/node /home/node/.local/bin/agy --version \
     && mkdir -p /home/node/.gemini \
     && chown -R 1000:1000 /home/node \
     && mkdir -p /var/lib/codex /var/lib/discord-codex/data \
