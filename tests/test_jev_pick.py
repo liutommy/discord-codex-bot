@@ -164,16 +164,16 @@ def test_a_type_that_needs_grok_ignores_a_pick_elsewhere() -> None:
 
 
 def test_a_conversation_never_moves_to_a_weaker_pick() -> None:
-    running = Route("codex|high", "H", "code", ("t1",))
+    running = Route("codex|high", "H", "code")
     route, why = routing.pick_route(table(), "text", "L", running, "helium-medium")
-    assert route.entry == "codex|high" and route.earlier == ("t1",) and why == "pick-weaker"
+    assert route.entry == "codex|high" and why == "pick-weaker"
     assert route.band == "H"  # decide's band: never down
 
 
 def test_a_stronger_pick_moves_the_conversation() -> None:
-    running = Route("agy:gemini-helium|medium", "L", "chat", ("t1",))
+    running = Route("agy:gemini-helium|medium", "L", "chat")
     route, why = routing.pick_route(table(), "reason", "H", running, "neon-medium")
-    assert route == Route("agy:gemini-4-neon|medium", "H", "reason", ("t1",))
+    assert route == Route("agy:gemini-4-neon|medium", "H", "reason")
     assert why == "picked"
 
 
@@ -236,7 +236,7 @@ async def test_off_asks_no_model_question(client, backends, monkeypatch) -> None
 def test_an_x_question_leaves_a_stronger_model_for_grok() -> None:
     # Codex on the pre-PR review: the strength floor kept an X question on Neon, which has no
     # X search. The backend a type needs comes before the floor.
-    running = Route("agy:gemini-4-neon|medium", "X", "reason", ("t1",))
+    running = Route("agy:gemini-4-neon|medium", "X", "reason")
     route, why = routing.pick_route(table(), "live-x", "M", running, "grok-high")
     assert route.entry == "grok:grok-4.7|high" and why == "picked"
     route, _ = routing.pick_route(table(), "live-x", "M", running, "codex-high")
@@ -268,7 +268,7 @@ def test_neon_and_claude_are_picked_only_with_their_stand_in(kind, pick, used) -
 def test_an_unsure_pick_never_drops_a_conversation_a_pick_moved() -> None:
     # Codex on the pre-PR review: with no usable pick the table's L cell (strength 3) replaced
     # the Sonnet target (strength 5) an earlier pick had chosen.
-    running = Route("agy:claude-sonnet-5-5|high", "L", "text", ("t1",))
+    running = Route("agy:claude-sonnet-5-5|high", "L", "text")
     route, why = routing.pick_route(table(), "text", "L", running, "")
     assert route.entry == "agy:claude-sonnet-5-5|high" and why == "pick-weaker"
 

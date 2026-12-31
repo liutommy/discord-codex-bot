@@ -6,7 +6,14 @@ from pathlib import Path
 import pytest
 
 from discord_codex_bot import agy
-from discord_codex_bot.agy import PROJECTS_DIR, ensure_project, project_id, run_agy
+from discord_codex_bot.agy import (
+    PROJECTS_DIR,
+    AgyUnavailable,
+    ensure_project,
+    project_id,
+    run_agy,
+)
+from discord_codex_bot.backends import ThreadLost
 from discord_codex_bot.config import Config
 
 
@@ -159,18 +166,32 @@ async def test_run_agy_raw_plain_and_schema(agy_config: Config, project, monkeyp
     assert project == [agy_config.codex_workspace_plain]
 
 
-async def test_run_agy_resume_fallback_strips_conversation(
+async def test_a_conversation_agy_cannot_go_on_with_is_a_lost_thread(
     agy_config: Config, project, monkeypatch
 ) -> None:
-    fake = FakeRun((1, "", "no such conversation"), (0, _stream("conv-new", "fresh"), ""))
+    """The caller asks again in a new one, with the conversation as text: only it has that."""
+    fake = FakeRun((1, "", "no such conversation"))
     monkeypatch.setattr(agy, "_run", fake)
-    result = await run_agy("q", agy_config, "m", resume="conv-old")
-    first, second = (c["args"] for c in fake.calls)
-    assert first[first.index("--conversation") + 1] == "conv-old"
-    assert "--conversation" not in second and "conv-old" not in second
-    assert second == [a for a in first if a not in ("--conversation", "conv-old")]
-    assert fake.calls[0]["stdin"] == fake.calls[1]["stdin"]
-    assert result.text == "fresh" and result.thread_id == "conv-new" and result.resumed is False
+    with pytest.raises(ThreadLost, match="no such conversation"):
+        await run_agy("q", agy_config, "m", resume="conv-old")
+    args = fake.calls[0]["args"]
+    assert args[args.index("--conversation") + 1] == "conv-old" and len(fake.calls) == 1
+    # Answered, but in a new conversation: it never saw what came before.
+    monkeypatch.setattr(agy, "_run", FakeRun((0, _stream("conv-new", "fresh"), "")))
+    with pytest.raises(ThreadLost, match="conv-new"):
+        await run_agy("q", agy_config, "m", resume="conv-old")
+
+
+@pytest.mark.parametrize(
+    ("err", "kind"),
+    [("model is overloaded", AgyUnavailable), ("a network issue", agy.AgyNetworkError)],
+)
+async def test_a_failure_of_agy_itself_is_no_lost_thread(
+    agy_config: Config, project, monkeypatch, err, kind
+) -> None:
+    monkeypatch.setattr(agy, "_run", FakeRun((1, "", err)))
+    with pytest.raises(kind):
+        await run_agy("q", agy_config, "m", resume="conv-old")
 
 
 async def test_run_agy_resumed_success_is_marked(agy_config: Config, project, monkeypatch) -> None:

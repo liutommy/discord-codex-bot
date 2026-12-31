@@ -14,7 +14,7 @@ from discord_codex_bot.backends import (
     resolve,
 )
 from discord_codex_bot.memory import MemoryLimits, MemoryStore
-from discord_codex_bot.threads import ThreadStore
+from discord_codex_bot.talks import Talk, Talks, Thread
 
 LIMITS = MemoryLimits(200, 25_000, 50_000_000, 200_000_000, 2000, 50_000, 50, 3)
 
@@ -229,13 +229,10 @@ def test_member_model_choice_is_stored_per_guild(tmp_path: Path) -> None:
     assert store.clear_model(1, 2) and not store.clear_model(1, 2)
 
 
-def test_threads_never_cross_backends(tmp_path: Path) -> None:
-    store = ThreadStore(tmp_path / "t.json", ttl_seconds=600, version="v1")
-    key = ThreadStore.key(1, 2, 3)
-    store.remember(key, "codex-thread", message_id=5, plain=False, model="codex:gpt-5.6-luna")
-    assert store.current(key, plain=False, model="codex:gpt-5.6-luna") == "codex-thread"
-    assert store.current(key, plain=False, model="agy:claude-sonnet-4-6") == ""
-    assert store.by_message(5, plain=False, model="agy:claude-sonnet-4-6") == ""
+def test_threads_never_cross_backends() -> None:
+    talk = Talk("t", {"codex:gpt-5.6-luna": Thread("codex-thread", False, "v1")})
+    assert talk.thread("codex:gpt-5.6-luna", False, "v1") == "codex-thread"
+    assert talk.thread("agy:claude-sonnet-4-6", False, "v1") == ""
 
 
 def test_parse_stream_reads_result_event() -> None:
@@ -306,12 +303,10 @@ def test_a_member_s_own_hydrogen_stays():
 
 
 def test_a_thread_saved_on_flash_resumes_on_helium(tmp_path: Path) -> None:
-    path = tmp_path / "t.json"
-    key = ThreadStore.key(1, 2, 3)
-    ThreadStore(path, ttl_seconds=600, version="v1").remember(
-        key, "agy-thread", message_id=5, model="agy:gemini-3.8-flash"
-    )
-    store = ThreadStore(path, ttl_seconds=600, version="v1")
-    assert store.current(key, model="agy:gemini-helium") == "agy-thread"
-    assert store.by_message(5, model="agy:gemini-helium") == "agy-thread"
-    assert store.current(key, model="agy:gemini-4-neon") == ""
+    talks = Talks(tmp_path)
+    talk = talks.new()
+    talk.threads["agy:gemini-3.8-flash"] = Thread("agy-thread", False, "v1")
+    talks.save(talk)
+    found = Talks(tmp_path).open(talk.id)
+    assert found.thread("agy:gemini-helium", False, "v1") == "agy-thread"
+    assert found.thread("agy:gemini-4-neon", False, "v1") == ""

@@ -16,6 +16,7 @@ from discord_codex_bot.bot import DiscordCodexClient, Fallback
 from discord_codex_bot.codex import CodexResult, CodexUsageLimit
 from discord_codex_bot.routing import load_table
 from discord_codex_bot.summary import DEFAULT_MESSAGES
+from discord_codex_bot.talks import Thread
 from discord_codex_bot.threads import ThreadStore
 from discord_codex_bot.usage import RateLimits
 
@@ -217,7 +218,14 @@ async def test_linkclean_and_embedfix_switch_the_guild_like_the_admin_commands(c
 async def test_persona_set_get_and_clear_retire_threads_and_keep_backups(client, run) -> None:
     key = ThreadStore.key(GUILD, CHANNEL, MEMBER)
     workspace = client.config.codex_workspace / "AGENTS.md"
-    client.threads.remember(key, "t-old", None, plain=False, model=MODEL)
+    talk = client.talks.new()
+    client.threads.remember(key, talk.id, "t-old")
+
+    def live() -> str:
+        """The thread that the member's next message resumes."""
+        return talk.thread(MODEL, False, client.talks.version)
+
+    talk.threads[MODEL] = Thread("t-old", False, client.talks.version)
 
     status = ok(await run("persona.get"))
     assert "人設：image 預設" in status["text"] and status["persona"]["uploaded"] is False
@@ -225,8 +233,9 @@ async def test_persona_set_get_and_clear_retire_threads_and_keep_backups(client,
     report = ok(await run("persona.set", kind="persona", text="  新人設\n"))
     assert "人設：上傳版" in report["text"] and "備份：" in report["text"]
     assert workspace.read_text("utf-8") == "RULES\n\n\n新人設\n"
-    # Codex reads AGENTS.md once per thread: a live thread would keep the old persona.
-    assert client.threads.current(key, plain=False, model=MODEL) == ""
+    # Codex reads AGENTS.md once per thread: a live thread would keep the old persona. The
+    # conversation goes on in a new one.
+    assert live() == "" and await client._talk(key) is talk
     kept = sorted((client.config.backup_dir / "instructions").glob("persona-*.md"))
     assert [path.read_text("utf-8").strip() for path in kept] == ["image persona"]
     assert ok(await run("persona.get", kind="persona"))["text"] == "新人設"
@@ -235,16 +244,16 @@ async def test_persona_set_get_and_clear_retire_threads_and_keep_backups(client,
     assert instructions.style_text(client.config) == "條列"
     assert ok(await run("persona.get", kind="style"))["uploaded"] is True
 
-    client.threads.remember(key, "t-new", None, plain=False, model=MODEL)
+    talk.threads[MODEL] = Thread("t-new", False, client.talks.version)
     cleared = ok(await run("persona.clear", kind="persona"))
     assert "已還原成 image 預設" in cleared["text"] and cleared["removed"] is True
     assert workspace.read_text("utf-8") == "RULES\n\n\nimage persona\n"
-    assert client.threads.current(key, plain=False, model=MODEL) == ""
+    assert live() == ""
 
-    client.threads.remember(key, "t-kept", None, plain=False, model=MODEL)
+    talk.threads[MODEL] = Thread("t-kept", False, client.talks.version)
     again = ok(await run("persona.clear", kind="persona"))
     assert "本來就是 image 預設" in again["text"] and again["removed"] is False
-    assert client.threads.current(key, plain=False, model=MODEL) == "t-kept"  # nothing changed
+    assert live() == "t-kept"  # nothing changed
 
     assert "不可空白" in refused(await run("persona.set", kind="persona", text="   "))
     # The modal's limit, counted on the stripped text as an uploaded file is.
@@ -278,7 +287,7 @@ async def test_the_cli_reads_a_persona_from_stdin(client, tmp_path, monkeypatch,
     finally:
         loop.cancel()
     assert code == 0
-    assert capsys.readouterr().out.startswith("已更新 人設，所有對話串重新開始。")
+    assert capsys.readouterr().out.startswith("已更新 人設，進行中的對話從下一則開始套用。")
     assert instructions.persona_text(client.config) == "從標準輸入來的人設"
 
 
@@ -368,7 +377,8 @@ async def test_ask_answers_as_the_member_and_continues_their_conversation(
     assert codex.calls[1][1]["resume"] == "t1" and codex.calls[1][1]["effort"] == "low"
     assert second["resumed"] is True and "；接續先前的對話）" in second["text"]
     # The member's own next message in the channel goes on from the same thread.
-    assert client.threads.current(key, plain=False, model=client._model(GUILD, MEMBER)) == "t2"
+    talk = await client._talk(key)
+    assert talk.thread(client._model(GUILD, MEMBER), False, client.talks.version) == "t2"
 
     answered = client._answer
     fresh = []

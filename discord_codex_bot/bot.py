@@ -3220,6 +3220,7 @@ class DiscordCodexClient(discord.Client):
         talk = self.talks.open(str(entry.get("talk") or ""))
         if talk is None:
             talk = await asyncio.to_thread(self.talks.adopt, self.config, entry)
+            self.talks.save(talk)  # before anything points to it
             self.threads.adopted(str(entry.get("thread_id") or ""), talk.id)
         return talk
 
@@ -5021,7 +5022,7 @@ class DiscordCodexClient(discord.Client):
                 await self._apply_instructions()
         label = instructions.LABELS[kind]
         head = (
-            f"{label}已還原成 image 預設，所有對話串重新開始。"
+            f"{label}已還原成 image 預設，進行中的對話從下一則開始套用。"
             if removed
             else f"{label}本來就是 image 預設，沒有東西要還原。"
         )
@@ -5039,7 +5040,7 @@ class DiscordCodexClient(discord.Client):
                 LOGGER.info("instructions uploaded kind=%s chars=%d by=%s", kind, len(text), who)
             await self._apply_instructions()
         names = "、".join(instructions.LABELS[kind] for kind in uploads)
-        lines = [f"已更新 {names}，所有對話串重新開始。", self._instructions_status()]
+        lines = [f"已更新 {names}，進行中的對話從下一則開始套用。", self._instructions_status()]
         if kept:
             lines.append("備份：" + "、".join(path.name for path in kept))
         return "\n".join(lines)
@@ -5129,8 +5130,14 @@ class DiscordCodexClient(discord.Client):
             thread_line = "續接：無，下一句會新開對話"
         else:
             minutes = max(0, int((time.time() - float(entry["at"])) // 60))
+            talk = self.talks.open(str(entry.get("talk") or ""))
+            route = Route.from_dict(talk.route) if talk is not None and auto else None
+            now_on = "，換模型也接得上"
+            if route is not None:
+                label = self._via_label(routing.resolved(route.entry, self.config.codex_model))
+                now_on = f"（目前用 {label}，更難的問題會換更強的模型）"
             thread_line = (
-                f"續接：會接續 {minutes} 分鐘前的對話，換模型也接得上"
+                f"續接：會接續 {minutes} 分鐘前的對話{now_on}"
                 f"；/{self.config.command_prefix} 的 new 可重來"
             )
 

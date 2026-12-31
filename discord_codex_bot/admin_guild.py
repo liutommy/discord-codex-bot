@@ -509,7 +509,7 @@ HANDLERS: dict[str, Handler] = {
 PERSONA_NOTE = (
     "人設與預設輸出風格是所有伺服器共用的（和 /persona 相同，那裡只有伺服器管理層能用）。\n"
     "有設定 BACKUP_DIR 時，改動會先備份被取代的版本；接著重建 Codex 的工作目錄，\n"
-    "並讓所有進行中的對話串重新開始。persona clear 只有真的還原了東西才會這樣做"
+    "進行中的對話從下一則開始套用。persona clear 只有真的還原了東西才會這樣做"
     "（本來就是 image 預設時什麼都不變）。"
 )
 AS_MEMBER = (

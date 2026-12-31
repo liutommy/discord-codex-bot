@@ -1122,11 +1122,16 @@ async def test_tag_runs_only_when_the_member_asks_for_the_local_service(
     plain = await client._answer("畫一隻貓", [], GUILD, USER, channel_id=ALLOWED)
     assert "沒有用地端生圖" in plain.text and "/codex-image" in plain.text
     assert service.posts() == []
-    named = await client._answer("用 Chroma1 Flash 畫貓", [], GUILD, USER, channel_id=ALLOWED)
+    talk = client.talks.new()
+    named = await client._answer(
+        "用 Chroma1 Flash 畫貓", [], GUILD, USER, channel_id=ALLOWED, talk=talk
+    )
     assert named.text.endswith(IMAGE_STARTED)
     await _delivered(client)
-    # The fake model answers in one conversation ("t"): the follow-up needs no repeat.
-    again = await client._answer("改成 16:9 再畫一張", [], GUILD, USER, channel_id=ALLOWED)
+    # A follow-up in that conversation needs no repeat.
+    again = await client._answer(
+        "改成 16:9 再畫一張", [], GUILD, USER, channel_id=ALLOWED, talk=talk
+    )
     assert again.text.endswith(IMAGE_STARTED)
     await _delivered(client)
     client._local_image_threads.clear()  # a new conversation

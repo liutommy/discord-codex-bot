@@ -308,7 +308,7 @@ $ python -m discord_codex_bot.admin embedfix set --guild 123456789012345678 --st
 
 人設（`persona`）與預設輸出風格（`style`）是**所有伺服器共用的**。`persona set`／`persona clear`
 和 `/persona` 一樣：有設定 `BACKUP_DIR` 時，先把被取代的版本備份到 `BACKUP_DIR/instructions/`
-（沒設定就不備份）；接著重建 Codex 的工作目錄，並讓所有進行中的對話串重新開始。`persona clear`
+（沒設定就不備份）；接著重建 Codex 的工作目錄；進行中的對話從下一則開始套用，內容照樣接續。`persona clear`
 只有真的還原了東西才會這樣做：那一份本來就是 image 預設（沒有上傳過）時，什麼都不變。
 內容的檢查和 `/persona` 上傳 `.md` 檔相同（最多 20000 字）。
 

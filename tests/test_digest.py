@@ -87,8 +87,8 @@ def test_conversations_merges_ledger_and_live_threads_within_the_window(
     record_retired(config, "1:2:3", "t1", now=NOW - 2 * DAY)
     record_retired(config, "None:9:3", "t-dm", now=NOW - DAY)  # a DM has no server
     record_retired(config, "1:2:3", "t-gone", now=NOW - DAY)  # transcript pruned
-    threads = ThreadStore(config.codex_home / "threads.json", 3600, "v1")
-    threads.remember("1:5:3", "t2")
+    threads = ThreadStore(config.codex_home / "threads.json", 3600)
+    threads.remember("1:5:3", "talk", "t2")
     found = conversations(config, threads, since=NOW - 7 * DAY)
     assert found == {1: {3: [(2, ["遊戲王新卡"]), (5, ["今天抽卡"])]}}
     # Assistant text is never read, even when it repeats the member's words.
@@ -315,7 +315,7 @@ async def test_harvesting_a_thread_records_it_in_the_ledger(tmp_path: Path, conf
 
     config, store = _setup(tmp_path, config)
     _thread(config, "t1", ["隨便問問"])
-    threads = ThreadStore(config.codex_home / "threads.json", 3600, "v1")
+    threads = ThreadStore(config.codex_home / "threads.json", 3600)
 
     async def nothing(prompt: str) -> str:
         return json.dumps({"notes": []})
@@ -337,11 +337,11 @@ async def test_the_ledger_has_when_the_thread_was_used_not_when_it_was_harvested
     used = NOW - 20 * DAY
     clock = [used]
     monkeypatch.setattr(time, "time", lambda: clock[0])  # one module: threads and harvest
-    threads = ThreadStore(config.codex_home / "threads.json", 3600, "v1")
-    threads.remember("1:2:3", "t1")
+    threads = ThreadStore(config.codex_home / "threads.json", 3600)
+    threads.remember("1:2:3", "talk", "t1")
     clock[0] = used + 60
     if retire == "switch":
-        threads.remember("1:2:3", "t2")
+        threads.remember("1:2:3", "talk", "t2")
     elif retire == "forget":
         threads.forget("1:2:3")
     clock[0] = NOW
@@ -359,12 +359,12 @@ def test_a_thread_retired_twice_counts_its_latest_use(tmp_path: Path, monkeypatc
     # harvest: t1 is pending twice, and the first time was the stale one (Codex on PR #39).
     clock = [NOW - 10 * DAY]
     monkeypatch.setattr(time, "time", lambda: clock[0])
-    threads = ThreadStore(tmp_path / "threads.json", 3600, "v1")
+    threads = ThreadStore(tmp_path / "threads.json", 3600)
     for thread, at in (("t1", NOW - 10 * DAY), ("t2", NOW - 9 * DAY), ("t1", NOW - DAY)):
         clock[0] = at
-        threads.remember("1:2:3", thread)
+        threads.remember("1:2:3", "talk", thread)
     clock[0] = NOW
-    threads.remember("1:2:3", "t3")
+    threads.remember("1:2:3", "talk", "t3")
     assert threads.last_active("1:2:3", "t1") == NOW - DAY
 
 
@@ -374,7 +374,7 @@ def test_a_thread_retired_before_its_time_was_kept_is_stamped_now(
     config, _ = _setup(tmp_path, config)
     path = config.codex_home / "threads.json"
     path.write_text(json.dumps({"pending": [{"key": "1:2:3", "thread_id": "old"}]}), "utf-8")
-    assert ThreadStore(path, 3600, "v1").last_active("1:2:3", "old") is None
+    assert ThreadStore(path, 3600).last_active("1:2:3", "old") is None
     record_retired(config, "1:2:3", "old", None, now=NOW)
     assert [e["at"] for e in read_ledger(config)] == [NOW]
 
@@ -583,8 +583,8 @@ def test_a_legacy_thread_two_members_were_on_feeds_nobodys_digest(
     _thread(config, "U", ["我叫小華"])
     record_retired(config, "1:2:3", "T", now=NOW - DAY)
     record_retired(config, "1:2:3", "U", now=NOW - DAY)
-    threads = ThreadStore(config.codex_home / "threads.json", 3600, "v1")
-    threads.remember("1:2:4", "T")
+    threads = ThreadStore(config.codex_home / "threads.json", 3600)
+    threads.remember("1:2:4", "talk", "T")
     assert conversations(config, threads, since=NOW - 7 * DAY) == {1: {3: [(2, ["我叫小華"])]}}
 
 

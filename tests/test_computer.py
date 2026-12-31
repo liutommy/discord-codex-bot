@@ -17,7 +17,7 @@ from discord_codex_bot import bot as bot_module
 from discord_codex_bot.attachments import agent_files_root, validate_attachment
 from discord_codex_bot.backends import BackendUnavailable
 from discord_codex_bot.bot import DiscordCodexClient
-from discord_codex_bot.codex import CodexResult, _prompt
+from discord_codex_bot.codex import TAKEN_OVER, CodexResult, _prompt
 from discord_codex_bot.config import load_config
 from discord_codex_bot.output import DISCORD_MESSAGE_LIMIT
 
@@ -455,10 +455,13 @@ async def test_the_spare_gets_the_steps_that_are_done(manager, ask, client, monk
     result = await ask(Model("第一步\n<run>one</run>", BackendUnavailable("quota")), "the task")
     assert result.text == "完成" and result.via.backend == "agy"
     text, kw = spare.asked[0]
-    assert text == "the task" and "resume" not in kw
-    links = kw["links"]
-    assert bot_module.TAKEN_OVER in links and "<YOUR_STEP>\n第一步\n<run>one</run>" in links
-    assert "output one" in links and spare.asked[1][1]["resume"] == "a1"
+    assert text == "the task" and kw["resume"] == ""
+    work = kw["work"]
+    assert "<YOUR_STEP>\n第一步\n<run>one</run>" in work and "output one" in work
+    built = _prompt("the task", links="a page", work=work)
+    order = ("a page", "the task\n</USER_MESSAGE>", TAKEN_OVER, "\n<WORK_SO_FAR>\n", "output one")
+    assert sorted(order, key=built.index) == list(order)
+    assert spare.asked[1][1]["resume"] == "a1"
 
 
 # ---- stopping and waiting

@@ -132,7 +132,7 @@ class ThreadStore:
         if thread_id:
             if entry["thread_id"] != thread_id:
                 left |= self._retire(key)
-            entry["thread_id"] = thread_id
+            entry["thread_id"], entry["used"] = thread_id, entry["at"]
             # A thread continued after it was harvested has new content; it will be harvested
             # again once it is left. Consolidation merges dupes.
             entry.pop("harvested", None)
@@ -141,13 +141,18 @@ class ThreadStore:
         self._save()
         return left
 
+    @staticmethod
+    def _used(entry: dict) -> float:
+        """When its thread last answered; `at` is the member's latest question."""
+        return float(entry.get("used", entry["at"]))
+
     def _retire(self, key: str) -> bool:
         """The thread that `key` leaves now waits for its harvest, unless it had one."""
         entry = self._by_key.get(key)
         if not entry or not entry["thread_id"] or entry.get("harvested"):
             return False
         self._pending.append(
-            {"key": key, "thread_id": str(entry["thread_id"]), "at": float(entry["at"])}
+            {"key": key, "thread_id": str(entry["thread_id"]), "at": self._used(entry)}
         )
         return True
 
@@ -197,7 +202,7 @@ class ThreadStore:
         ]
         entry = self._by_key.get(key)
         if entry is not None and entry["thread_id"] == thread_id:
-            times.append(float(entry["at"]))
+            times.append(self._used(entry))
         return max(times, default=None)
 
     def keys_for(self, thread_id: str) -> set[str]:
@@ -210,9 +215,9 @@ class ThreadStore:
         """(key, thread_id, last used) of each conversation's latest thread used since `since`;
         the weekly digest adds these to the harvest ledger, which only has retired threads."""
         return [
-            (key, str(entry["thread_id"]), float(entry["at"]))
+            (key, str(entry["thread_id"]), self._used(entry))
             for key, entry in self._by_key.items()
-            if entry["thread_id"] and float(entry["at"]) >= since
+            if entry["thread_id"] and self._used(entry) >= since
         ]
 
     def mark_harvested(self, thread_id: str, key: str | None = None) -> None:
