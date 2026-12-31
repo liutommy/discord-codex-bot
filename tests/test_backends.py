@@ -279,13 +279,30 @@ def test_a_route_saved_as_flash_is_not_retired():
     assert routing.resolved("agy:gemini-3.8-flash|low", "gpt-x").model == "gemini-helium-low"
 
 
-def test_a_conversation_routed_to_flash_keeps_its_helium_cell():
+@pytest.mark.parametrize(
+    ("stored", "now"),
+    [
+        ("agy:gemini-3.8-flash|low", "agy:gemini-helium|medium"),
+        ("agy:gemini-4-hydrogen|low", "agy:gemini-helium|medium"),
+        ("agy:gemini-4-hydrogen|high", "agy:gemini-helium|high"),
+        ("agy:gemini-4-argon|medium", "agy:gemini-4-neon|medium"),
+        ("codex|low", "codex|low"),
+        ("grok:grok-4.7|low", "grok:grok-4.7|low"),
+        ("codex:gpt-5.6-luna|high", "codex:gpt-5.6-luna|high"),
+        ("local:m", "local:m"),
+    ],
+)
+def test_a_running_conversation_is_not_left_below_the_table(stored, now):
     from discord_codex_bot import routing
 
-    route = routing.Route.from_dict(
-        {"entry": "agy:gemini-3.8-flash|low", "band": "L", "kind": "text"}
-    )
-    assert route.entry == "agy:gemini-helium|low"
+    route = routing.Route.from_dict({"entry": stored, "band": "L", "kind": "text"})
+    assert route.entry == now
+    table = routing.load_table(Path("config/routing.json"))
+    assert routing.decide(table, "chat", "L", route)[0].entry == now
+
+
+def test_a_member_s_own_hydrogen_stays():
+    assert backends.split_stored("agy:gemini-4-hydrogen|low") == ("agy:gemini-4-hydrogen", "low")
 
 
 def test_a_thread_saved_on_flash_resumes_on_helium(tmp_path: Path) -> None:

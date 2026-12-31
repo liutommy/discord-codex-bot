@@ -402,6 +402,19 @@ def band(score: float) -> str:
     return "L" if degree <= 3 else "M" if degree <= 6 else "H" if degree <= 8 else "X"
 
 
+def raised(entry: str) -> str:
+    """A stored route's entry as the table writes it now: a replaced family as its successor, and
+    a conversation routed to Hydrogen, or to Helium at low, on the Helium cell that took its
+    place. Otherwise chat, or a reply to an old answer, would keep it on the weaker model. A
+    member's own Hydrogen choice is not a route and stays."""
+    value, effort = split_stored(entry)
+    if value == f"{AGY}:gemini-4-hydrogen":
+        value = f"{AGY}:gemini-helium"
+    if value == f"{AGY}:gemini-helium" and effort == "low":
+        effort = "medium"
+    return f"{value}|{effort}" if effort else value
+
+
 @dataclass(frozen=True, slots=True)
 class Route:
     """Where a routed conversation is: the table cell it was sent to (before any quota stand-in),
@@ -429,8 +442,7 @@ class Route:
         if not isinstance(entry, str) or not entry or not isinstance(kind, str):
             return None
         threads = tuple(str(t) for t in earlier) if isinstance(earlier, list) else ()
-        # A route saved on a replaced family compares equal to the table cell that replaced it.
-        return cls(current(entry), str(data["band"]), kind, threads[-MAX_EARLIER:])
+        return cls(raised(entry), str(data["band"]), kind, threads[-MAX_EARLIER:])
 
 
 def decide(table: Table, kind: str, level: str, current: Route | None) -> tuple[Route, str]:
