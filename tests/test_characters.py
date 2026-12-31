@@ -631,7 +631,7 @@ async def test_find_lora_lets_the_judge_compare_previews(tmp_path) -> None:
     ), "Civitai unreachable: no LoRA"
 
 
-async def test_the_judge_runs_on_codex_then_argon(config, monkeypatch) -> None:
+async def test_the_judge_runs_on_codex_then_neon(config, monkeypatch) -> None:
     from discord_codex_bot import agy as agy_module
     from discord_codex_bot import codex as codex_module
     from discord_codex_bot.backends import run_batch
@@ -650,4 +650,4 @@ async def test_the_judge_runs_on_codex_then_argon(config, monkeypatch) -> None:
     monkeypatch.setattr(agy_module, "run_agy", spare)
     answer = await run_batch("who", config, schema=SCHEMA, spare=characters.JUDGE_SPARE)
     assert answer == '{"tags": []}'
-    assert seen == {"model": "gemini-4-argon-medium", "schema": SCHEMA}
+    assert seen == {"model": "gemini-4-neon-medium", "schema": SCHEMA}

@@ -48,7 +48,7 @@ def test_every_shipped_cell_is_a_candidate_with_a_strength() -> None:
     for row in t.types.values():
         for cell in row:
             assert t.strength(cell) is not None, cell
-    assert t.strength("agy:gemini-4-hydrogen|medium") == 4
+    assert t.strength("agy:gemini-helium|medium") == 4
     assert t.strength("agy:gemini-3.8-flash|medium") == 4  # a renamed family keeps its rank
     assert t.strength("codex|xhigh") is None  # a stand-in only, not a candidate
 
@@ -62,10 +62,10 @@ def test_a_cell_without_a_candidate_stops_start_up(tmp_path: Path) -> None:
 @pytest.mark.parametrize(
     "spec",
     [
-        {"target": "agy:gemini-4-hydrogen|low", "strength": "3", "what": "x"},
-        {"target": "agy:gemini-4-hydrogen|low", "strength": True, "what": "x"},
-        {"target": "agy:gemini-4-hydrogen|low", "strength": 3},
-        {"target": "agy:gemini-4-hydrogen|low", "strength": 3, "what": "x", "cost": 1},
+        {"target": "agy:gemini-helium|medium", "strength": "3", "what": "x"},
+        {"target": "agy:gemini-helium|medium", "strength": True, "what": "x"},
+        {"target": "agy:gemini-helium|medium", "strength": 3},
+        {"target": "agy:gemini-helium|medium", "strength": 3, "what": "x", "cost": 1},
         {"target": "agy:no-such-model|low", "strength": 3, "what": "x"},
         {"strength": 3, "what": "x"},
     ],
@@ -104,7 +104,7 @@ def test_the_model_question_offers_every_candidate_without_its_target() -> None:
 
 # --------------------------------------------------------------------------- the answer
 
-KEYS = frozenset({"hydrogen-low", "codex-high"})
+KEYS = frozenset({"helium-medium", "codex-high"})
 
 
 def with_model(choice: object, probabilities: object) -> dict:
@@ -116,7 +116,7 @@ def with_model(choice: object, probabilities: object) -> dict:
 @pytest.mark.parametrize(
     ("body", "expected"),
     [
-        (with_model("codex-high", {"codex-high": 0.8, "hydrogen-low": 0.2}), ("codex-high", 0.8)),
+        (with_model("codex-high", {"codex-high": 0.8, "helium-medium": 0.2}), ("codex-high", 0.8)),
         (with_model("opus-high", {"opus-high": 1.0}), ("", 0.0)),  # not offered
         (with_model("codex-high", [0.8]), ("", 0.0)),
         (with_model("codex-high", {"codex-high": 1.5}), ("", 0.0)),
@@ -131,7 +131,7 @@ def test_parse_pick_takes_only_an_offered_key(body, expected) -> None:
 async def test_judge_asks_the_model_question_and_reads_the_pick(jev, config) -> None:
     t = table()
     asked = routing.questions(t, pick=True)
-    jev["body"] = with_model("codex-high", {"codex-high": 0.7, "hydrogen-low": 0.3})
+    jev["body"] = with_model("codex-high", {"codex-high": 0.7, "helium-medium": 0.3})
     verdict = await routing.judge("修 bug", [], replace(config, jev_url=jev["url"]), asked)
     assert (verdict.status, verdict.kind, verdict.pick, verdict.pick_probability) == (
         "ok", "code", "codex-high", 0.7,
@@ -165,15 +165,15 @@ def test_a_type_that_needs_grok_ignores_a_pick_elsewhere() -> None:
 
 def test_a_conversation_never_moves_to_a_weaker_pick() -> None:
     running = Route("codex|high", "H", "code", ("t1",))
-    route, why = routing.pick_route(table(), "text", "L", running, "hydrogen-low")
+    route, why = routing.pick_route(table(), "text", "L", running, "helium-medium")
     assert route.entry == "codex|high" and route.earlier == ("t1",) and why == "pick-weaker"
     assert route.band == "H"  # decide's band: never down
 
 
 def test_a_stronger_pick_moves_the_conversation() -> None:
-    running = Route("agy:gemini-4-hydrogen|low", "L", "chat", ("t1",))
-    route, why = routing.pick_route(table(), "reason", "H", running, "argon-medium")
-    assert route == Route("agy:gemini-4-argon|medium", "H", "reason", ("t1",))
+    running = Route("agy:gemini-helium|medium", "L", "chat", ("t1",))
+    route, why = routing.pick_route(table(), "reason", "H", running, "neon-medium")
+    assert route == Route("agy:gemini-4-neon|medium", "H", "reason", ("t1",))
     assert why == "picked"
 
 
@@ -187,8 +187,8 @@ def test_chat_keeps_a_running_conversation_and_an_unknown_pick_is_the_table() ->
 def test_a_route_off_the_candidates_takes_any_pick() -> None:
     # DEFAULT_MODEL (or an older cell) has no strength: the pick is not held back.
     running = Route("grok:grok-4.5|medium", "M", "")
-    route, why = routing.pick_route(table(), "text", "M", running, "hydrogen-low")
-    assert route.entry == "agy:gemini-4-hydrogen|low" and why == "picked"
+    route, why = routing.pick_route(table(), "text", "M", running, "helium-medium")
+    assert route.entry == "agy:gemini-helium|medium" and why == "picked"
 
 
 # --------------------------------------------------------------------------- the bot
@@ -197,8 +197,8 @@ def test_a_route_off_the_candidates_takes_any_pick() -> None:
 async def test_shadow_routes_by_the_table_and_logs_the_pick(client, backends, monkeypatch) -> None:
     verdicts(monkeypatch, picked("text", 2, "sonnet-high"))
     plan, result = await ask(client)
-    assert result.via == Resolved("agy", "gemini-4-hydrogen-low", "low")  # the table's cell
-    assert plan.log["cell"] == "agy:gemini-4-hydrogen|low"
+    assert result.via == Resolved("agy", "gemini-helium-medium", "medium")  # the table's cell
+    assert plan.log["cell"] == "agy:gemini-helium|medium"
     assert plan.log["pick"] == "sonnet-high" and plan.log["pick_p"] == 0.9
     assert plan.log["pick_cell"] == "agy:claude-sonnet-5-5|high"
     assert plan.log["jev_pick"] == "shadow"
@@ -216,7 +216,7 @@ async def test_on_keeps_the_table_for_an_unsure_pick(client, backends, monkeypat
     client.config = replace(client.config, jev_pick="on")
     verdicts(monkeypatch, picked("text", 2, "sonnet-high", probability=0.2))
     plan, result = await ask(client)
-    assert result.via == Resolved("agy", "gemini-4-hydrogen-low", "low")
+    assert result.via == Resolved("agy", "gemini-helium-medium", "medium")
     assert plan.log["pick"] == "sonnet-high" and plan.log["pick_cell"] is None
 
 
@@ -234,9 +234,9 @@ async def test_off_asks_no_model_question(client, backends, monkeypatch) -> None
 
 
 def test_an_x_question_leaves_a_stronger_model_for_grok() -> None:
-    # Codex on the pre-PR review: the strength floor kept an X question on Argon, which has no
+    # Codex on the pre-PR review: the strength floor kept an X question on Neon, which has no
     # X search. The backend a type needs comes before the floor.
-    running = Route("agy:gemini-4-argon|medium", "X", "reason", ("t1",))
+    running = Route("agy:gemini-4-neon|medium", "X", "reason", ("t1",))
     route, why = routing.pick_route(table(), "live-x", "M", running, "grok-high")
     assert route.entry == "grok:grok-4.7|high" and why == "picked"
     route, _ = routing.pick_route(table(), "live-x", "M", running, "codex-high")
@@ -252,11 +252,11 @@ def test_an_x_question_leaves_a_stronger_model_for_grok() -> None:
         ("code", "sonnet-high", False),  # ...but not code: no stand-in when 3p is short
         ("create", "opus-high", True),
         ("advice", "opus-high", False),
-        ("reason", "argon-medium", True),  # argon_failed has reason
-        ("quick", "argon-medium", False),  # ...but not quick
+        ("reason", "neon-medium", True),  # neon_failed has reason
+        ("quick", "neon-medium", False),  # ...but not quick
     ],
 )
-def test_argon_and_claude_are_picked_only_with_their_stand_in(kind, pick, used) -> None:
+def test_neon_and_claude_are_picked_only_with_their_stand_in(kind, pick, used) -> None:
     t = table()
     route, why = routing.pick_route(t, kind, "M", None, pick)
     if used:
@@ -277,7 +277,7 @@ async def test_on_keeps_a_picked_conversation_when_the_next_pick_is_unsure(
     client, backends, monkeypatch
 ) -> None:
     client.config = replace(client.config, jev_pick="on")
-    verdicts(monkeypatch, picked("text", 2, "sonnet-high"), picked("text", 2, "hydrogen-low", 0.2))
+    verdicts(monkeypatch, picked("text", 2, "sonnet-high"), picked("text", 2, "helium-medium", 0.2))
     first, _ = await ask(client)
     assert first.route.entry == "agy:claude-sonnet-5-5|high"
     second, result = await ask(client)
@@ -288,10 +288,10 @@ async def test_on_keeps_a_picked_conversation_when_the_next_pick_is_unsure(
 @pytest.mark.parametrize(
     ("running", "kind", "pick"),
     [
-        # Codex on PR #99: the floor kept Sonnet for `code` and Argon for `quick`, types with no
-        # claude_failed / argon_failed cell, so a short pool had no stand-in.
+        # Codex on PR #99: the floor kept Sonnet for `code` and Neon for `quick`, types with no
+        # claude_failed / neon_failed cell, so a short pool had no stand-in.
         (Route("agy:claude-sonnet-5-5|high", "L", "text"), "code", "codex-low"),
-        (Route("agy:gemini-4-argon|medium", "X", "reason"), "quick", "hydrogen-low"),
+        (Route("agy:gemini-4-neon|medium", "X", "reason"), "quick", "helium-medium"),
     ],
 )
 def test_a_stronger_target_without_a_stand_in_for_the_new_type_is_not_kept(
@@ -313,7 +313,7 @@ def test_an_unsure_pick_moves_a_target_without_a_stand_in_to_the_table() -> None
 def test_a_stronger_target_with_its_stand_in_is_still_kept() -> None:
     # The positive control for the two cases above: create has claude_failed, so Sonnet stays.
     running = Route("agy:claude-sonnet-5-5|high", "L", "text")
-    route, why = routing.pick_route(table(), "create", "L", running, "hydrogen-low")
+    route, why = routing.pick_route(table(), "create", "L", running, "helium-medium")
     assert route.entry == "agy:claude-sonnet-5-5|high" and why == "pick-weaker"
 
 

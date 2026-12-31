@@ -1,6 +1,6 @@
 """Character identification for `/image character:` (docs/image-service.md, "character").
 
-Only the member's character text goes to a cloud model: a judge (Codex, then agy's Argon while
+Only the member's character text goes to a cloud model: a judge (Codex, then agy's Neon while
 Codex is unavailable) names up to three Danbooru character tags, and Danbooru confirms them.
 The member's scene never leaves the host. For the tag the member confirms, Danbooru gives a
 general-rated sample picture, the trait tags (hair, eyes, ears...) and how many posts it had
@@ -49,11 +49,10 @@ CACHE_ENTRIES = 512
 # The agy models that judge while Codex is unavailable, strongest first: any judge beats none
 # (each is skipped while its pool is under its reserve).
 JUDGE_SPARE = (
-    "gemini-4-argon-medium",
+    "gemini-4-neon-medium",
     "claude-opus-5-5-medium",
     "claude-sonnet-5-5-medium",
-    "gemini-4-hydrogen-medium",
-    "gpt-oss-120b-medium",
+    "gemini-helium-medium",
 )
 MAX_CANDIDATES = 3
 MAX_NAMES = 4  # other names from the judge, each looked up in Danbooru's autocomplete

@@ -28,7 +28,7 @@ COPY persona /opt/discord-codex/persona
 
 FROM python:3.12-slim-bookworm
 
-ARG CODEX_VERSION=0.156.1
+ARG CODEX_VERSION=0.180.0
 
 COPY --from=node-runtime /usr/local/ /usr/local/
 COPY --from=uv-runtime /uv /uvx /bin/

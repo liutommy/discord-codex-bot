@@ -28,7 +28,7 @@ from discord_codex_bot.usage import RateLimits
 GUILD, USER = 111111111111111111, 5
 KEY = f"{GUILD}:None:{USER}"
 TABLE_PATH = Path(__file__).resolve().parent.parent / "config" / "routing.json"
-CHAIN = ("grok:grok-4.7|medium", "codex", "agy:gemini-4-hydrogen|medium")
+CHAIN = ("grok:grok-4.7|medium", "codex", "agy:gemini-helium|medium")
 SECRET = "ts-test-SECRET-key-0123456789"
 
 
@@ -121,7 +121,7 @@ def test_the_shipped_table_loads_and_every_cell_is_checked() -> None:
         "codex|low",
         "codex|medium",
         "codex|high",
-        "agy:gemini-4-argon|medium",
+        "agy:gemini-4-neon|medium",
     )
     assert table.needs == {"live-x": "grok"}  # every model gets the Bot's <web> and <run>
 
@@ -129,8 +129,8 @@ def test_the_shipped_table_loads_and_every_cell_is_checked() -> None:
 @pytest.mark.parametrize(
     "cell",
     [
-        "agy:gpt-oss-120b|high",  # a fixed-level model takes no effort
-        "agy:gemini-4-hydrogen",  # Gemini needs one
+        "agy:gpt-oss-120b|medium",  # gone from agy
+        "agy:gemini-helium",  # Gemini needs one
         "agy:claude-sonnet-5-5",  # so does Claude now
         "agy:claude-sonnet-4-6",  # gone from agy
         "grok:grok-4.7",  # no effort
@@ -153,13 +153,13 @@ def test_a_bad_cell_stops_the_bot_at_start_up(tmp_path, config: Config, cell: st
     DiscordCodexClient(replace(config, jev_enabled=False, routing_path=bad))  # off: not read
 
 
-def test_every_type_with_an_argon_cell_names_where_it_goes_when_argon_is_spent(tmp_path) -> None:
-    """Without an argon_failed entry a spent Argon would quietly mean MODEL_CHAIN for that type."""
+def test_every_type_with_an_neon_cell_names_where_it_goes_when_neon_is_spent(tmp_path) -> None:
+    """Without an neon_failed entry a spent Neon would quietly mean MODEL_CHAIN for that type."""
     data = json.loads(TABLE_PATH.read_text("utf-8"))
-    del data["degrade"]["argon_failed"]["advice"]
+    del data["degrade"]["neon_failed"]["advice"]
     path = tmp_path / "routing.json"
     path.write_text(json.dumps(data), "utf-8")
-    with pytest.raises(ValueError, match="argon_failed.*advice"):
+    with pytest.raises(ValueError, match="neon_failed.*advice"):
         routing.load_table(path)
 
 
@@ -175,7 +175,7 @@ def test_the_image_list_is_checked_too(tmp_path) -> None:
     # conversation's cell for its image is only simple on Codex, which has no type stand-ins).
     for bad in (
         ["grok:grok-4.7|medium", "codex|medium"],
-        ["agy:gemini-4-hydrogen|medium", "codex|medium"],
+        ["agy:gemini-helium|medium", "codex|medium"],
         ["agy:claude-sonnet-5-5|high"],
     ):
         data["image"] = bad
@@ -189,7 +189,7 @@ def test_the_image_list_is_checked_too(tmp_path) -> None:
 
 def test_a_needs_type_must_stay_on_its_backend(tmp_path) -> None:
     data = json.loads(TABLE_PATH.read_text("utf-8"))
-    data["types"]["live-x"][0] = "agy:gemini-4-hydrogen|low"
+    data["types"]["live-x"][0] = "agy:gemini-helium|medium"
     bad = tmp_path / "routing.json"
     bad.write_text(json.dumps(data), "utf-8")
     with pytest.raises(ValueError, match="every live-x cell"):
@@ -206,7 +206,7 @@ def test_bands_follow_the_ten_level_scale(score: float, band: str) -> None:
 def test_only_up() -> None:
     table = routing.load_table(TABLE_PATH)
     first, why = routing.decide(table, "chat", "L", None)
-    assert (first.entry, why) == ("agy:gemini-4-hydrogen|low", "new")
+    assert (first.entry, why) == ("agy:gemini-helium|medium", "new")
     same, why = routing.decide(table, "quick", "L", first)
     assert same.entry == first.entry and why == "kept" and same.kind == "quick"
     harder, why = routing.decide(table, "reason", "H", first)
@@ -225,7 +225,7 @@ def test_a_hard_question_does_not_stay_on_the_cell_an_easier_type_left(  # hub o
     table = routing.load_table(TABLE_PATH)
     route, _ = routing.decide(table, "reason", "M", None)
     route, _ = routing.decide(table, "text", "H", route)
-    assert route.entry == "agy:gemini-4-hydrogen|high"
+    assert route.entry == "agy:gemini-helium|high"
     route, why = routing.decide(table, "reason", "H", route)
     assert (route.entry, route.band, why) == ("codex|high", "H", "type")
 
@@ -245,7 +245,7 @@ def test_a_greeting_then_a_hard_question_still_moves_up() -> None:
     table = routing.load_table(TABLE_PATH)
     hello, _ = routing.decide(table, "chat", "L", None)
     route, why = routing.decide(table, "code", "X", hello)
-    assert (route.entry, route.band, why) == ("agy:gemini-4-argon|medium", "X", "harder")
+    assert (route.entry, route.band, why) == ("agy:gemini-4-neon|medium", "X", "harder")
 
 
 def test_lower_effort_steps_once_and_stops_at_the_bottom() -> None:
@@ -296,16 +296,16 @@ async def test_recent_context_is_the_members_last_three_own_messages(client, mon
 @pytest.mark.parametrize(
     ("kind", "degree", "backend", "model", "effort"),
     [
-        ("chat", 1, "agy", "gemini-4-hydrogen-low", "low"),
-        ("quick", 5, "agy", "gemini-4-hydrogen-medium", "medium"),
+        ("chat", 1, "agy", "gemini-helium-medium", "medium"),
+        ("quick", 5, "agy", "gemini-helium-medium", "medium"),
         ("live-x", 5, "grok", "grok-4.7", "medium"),
         ("live-web", 8, "codex", "gpt-5.6-luna", "high"),
-        ("live-web", 10, "agy", "gemini-4-argon-medium", "medium"),
+        ("live-web", 10, "agy", "gemini-4-neon-medium", "medium"),
         ("quick", 10, "codex", "gpt-5.6-luna", "high"),
-        ("text", 10, "agy", "gemini-4-argon-medium", "medium"),
-        ("code", 9, "agy", "gemini-4-argon-medium", "medium"),
+        ("text", 10, "agy", "gemini-4-neon-medium", "medium"),
+        ("code", 9, "agy", "gemini-4-neon-medium", "medium"),
         ("code", 8, "codex", "gpt-5.6-luna", "high"),
-        ("reason", 2, "agy", "gemini-4-hydrogen-medium", "medium"),
+        ("reason", 2, "agy", "gemini-helium-medium", "medium"),
         ("create", 7, "agy", "claude-sonnet-5-5-high", "high"),
         ("advice", 4, "grok", "grok-4.7", "medium"),
     ],
@@ -329,7 +329,7 @@ async def test_two_turns_on_agy_resume_the_same_thread(client, backends, monkeyp
     plan, _ = await ask(client, "富士山多高")
     agy = backends["agy"]
     assert agy.calls[1][2]["resume"] == "agy-t1" and "history" not in agy.calls[1][2]
-    assert plan.route.entry == "agy:gemini-4-hydrogen|low"  # quick L on chat L: kept
+    assert plan.route.entry == "agy:gemini-helium|medium"  # quick L on chat L: kept
 
 
 async def test_moving_up_to_another_backend_replays_instead_of_resuming(
@@ -406,15 +406,15 @@ async def test_an_x_conversation_without_a_verdict_keeps_its_x_handling(
     client._grok_off_until = 9e18  # breaker open
     plan, result = await ask(client, "那他昨天呢")
     assert plan.log["type"] == "" and plan.log["degraded"] == ["grok-off"]
-    assert plan.target == Resolved("agy", "gemini-4-hydrogen-medium", "medium") and plan.no_x
+    assert plan.target == Resolved("agy", "gemini-helium-medium", "medium") and plan.no_x
     assert NO_X_NOTE in client._routed_text(plan, result)
 
 
 def test_the_threadstore_keeps_the_backend_that_made_the_thread(client) -> None:
-    route = Route("agy:gemini-4-hydrogen|low", "L", "chat")
-    client._remember(KEY, "agy-t1", 42, False, "agy:gemini-4-hydrogen", route)
+    route = Route("agy:gemini-helium|medium", "L", "chat")
+    client._remember(KEY, "agy-t1", 42, False, "agy:gemini-helium", route)
     found = client.threads.routed(KEY, 42, False)
-    assert found["model"] == "agy:gemini-4-hydrogen" and Route.from_dict(found["route"]) == route
+    assert found["model"] == "agy:gemini-helium" and Route.from_dict(found["route"]) == route
     assert client.threads.backend_of("agy-t1") == "agy"
     assert client.threads.routed(KEY, 42, True) is None  # other workspace
 
@@ -471,7 +471,7 @@ async def test_an_image_is_not_judged_and_goes_codex_grok_agy(
     assert plan.log["files"] == 1 and result.via.backend == "codex"
     assert plan.spares == (
         Resolved("grok", "grok-4.7", "medium"),
-        Resolved("agy", "gemini-4-hydrogen-medium", "medium"),
+        Resolved("agy", "gemini-helium-medium", "medium"),
     )
     client.threads = type(client.threads)(client.threads._path.with_name("t2.json"), 3600)
     backends["codex"].error = BackendUnavailable("codex out")
@@ -479,7 +479,7 @@ async def test_an_image_is_not_judged_and_goes_codex_grok_agy(
     assert result.via == Resolved("grok", "grok-4.7", "medium")
     backends["grok"].error = BackendUnavailable("grok out")
     _, result = await ask_with_image(client)
-    assert result.via == Resolved("agy", "gemini-4-hydrogen-medium", "medium")
+    assert result.via == Resolved("agy", "gemini-helium-medium", "medium")
 
 
 async def test_an_image_skips_grok_when_grok_is_not_usable(client, backends, monkeypatch) -> None:
@@ -490,7 +490,7 @@ async def test_an_image_skips_grok_when_grok_is_not_usable(client, backends, mon
     backends["codex"].error = BackendUnavailable("codex out")
     plan, result = await ask_with_image(client)
     assert len(backends["codex"].calls) == 1 and backends["grok"].calls == []
-    assert result.via == Resolved("agy", "gemini-4-hydrogen-medium", "medium")
+    assert result.via == Resolved("agy", "gemini-helium-medium", "medium")
 
 
 async def test_an_image_mid_conversation_goes_to_codex_and_leaves_the_route(
@@ -502,7 +502,7 @@ async def test_an_image_mid_conversation_goes_to_codex_and_leaves_the_route(
     await ask(client, "嗨")
     plan, result = await ask_with_image(client, "這張圖是什麼")
     assert result.via == Resolved("codex", "gpt-5.6-luna", "medium")
-    assert plan.route.entry == "agy:gemini-4-hydrogen|low" and plan.resume == ""
+    assert plan.route.entry == "agy:gemini-helium|medium" and plan.resume == ""
     turns = {"codex-t1": [Turn("user", "這張圖是什麼", USER), Turn("assistant", "是一隻貓")]}
     monkeypatch.setattr(bot_module, "transcript_turns", lambda c, t: turns.get(t, []))
     plan, result = await ask(client, "謝謝")
@@ -517,7 +517,7 @@ async def test_an_image_in_an_x_or_claude_conversation_takes_only_the_image_orde
     # image list. An image turn has no type: Codex, then the list, then MODEL_CHAIN.
     image_spares = (
         Resolved("grok", "grok-4.7", "medium"),
-        Resolved("agy", "gemini-4-hydrogen-medium", "medium"),
+        Resolved("agy", "gemini-helium-medium", "medium"),
     )
     for kind, degree in (("live-x", 5), ("create", 8)):
         client.threads = type(client.threads)(client.threads._path.with_name(f"{kind}.json"), 3600)
@@ -534,7 +534,7 @@ async def test_an_image_in_an_x_or_claude_conversation_takes_only_the_image_orde
     backends["codex"].error = BackendUnavailable("codex out")
     before = len(backends["grok"].calls)
     plan, result = await ask_with_image(client, "這張圖呢")
-    assert result.via == Resolved("agy", "gemini-4-hydrogen-medium", "medium")
+    assert result.via == Resolved("agy", "gemini-helium-medium", "medium")
     assert len(backends["grok"].calls) == before  # the ordinary weekly-share gate applies
 
 
@@ -581,10 +581,10 @@ async def test_a_document_is_judged_from_the_words_and_counted_in_the_log(
 
 async def test_a_member_with_their_own_model_is_not_routed(client, backends, monkeypatch) -> None:
     asked = verdicts(monkeypatch, ok("code", 9))
-    client.memory.set_model(GUILD, USER, "agy:gemini-4-hydrogen|high")
+    client.memory.set_model(GUILD, USER, "agy:gemini-helium|high")
     assert await client._route(KEY, None, GUILD, USER, "寫程式", [], False) is None
     result = await client._answer("寫程式", [], GUILD, USER)
-    assert asked == [] and backends["agy"].calls[0][1] == ("gemini-4-hydrogen-high",)
+    assert asked == [] and backends["agy"].calls[0][1] == ("gemini-helium-high",)
     assert "自動選擇" not in result.text
 
 
@@ -606,14 +606,14 @@ async def test_a_slash_effort_keeps_the_routed_conversation_and_only_sets_its_ef
 
 
 async def test_an_effortless_default_takes_the_configured_effort(client, monkeypatch) -> None:
-    # Codex on #33: "agy:gemini-4-hydrogen" with no effort resolved to its strongest slug on the
+    # Codex on #33: "agy:gemini-helium" with no effort resolved to its strongest slug on the
     # no-judgement path, unlike _answer, which applies CODEX_REASONING_EFFORT.
     client.config = replace(
-        client.config, default_model="agy:gemini-4-hydrogen", codex_reasoning_effort="medium"
+        client.config, default_model="agy:gemini-helium", codex_reasoning_effort="medium"
     )
     verdicts(monkeypatch, Verdict("timeout"))
     plan = await client._route(KEY, None, GUILD, USER, "問題", [], False)
-    assert plan.target == Resolved("agy", "gemini-4-hydrogen-medium", "medium")
+    assert plan.target == Resolved("agy", "gemini-helium-medium", "medium")
     client.config = replace(client.config, default_model="")
     plan = await client._route(KEY, None, GUILD, USER, "問題", [], False)
     assert plan.target == Resolved("codex", "gpt-5.6-luna", "medium")
@@ -670,7 +670,7 @@ async def test_past_the_weekly_share_only_x_questions_keep_grok(client, monkeypa
     assert result.via == plan.target  # _answer does not skip it for the weekly share either
     verdicts(monkeypatch, ok("advice", 5))
     plan = await client._route(KEY, None, GUILD, USER, "買哪台", [], False)
-    assert plan.target == Resolved("agy", "gemini-4-hydrogen-high", "high")
+    assert plan.target == Resolved("agy", "gemini-helium-high", "high")
     assert plan.log["degraded"] == ["grok-spent"]
 
 
@@ -680,7 +680,7 @@ async def test_an_x_question_without_grok_says_it_had_no_x_search(
     client._grok_off_until = 9e18  # breaker open
     verdicts(monkeypatch, ok("live-x", 5))
     plan, result = await ask(client, "馬斯克發了什麼")
-    assert result.via == Resolved("agy", "gemini-4-hydrogen-medium", "medium")
+    assert result.via == Resolved("agy", "gemini-helium-medium", "medium")
     assert plan.log["degraded"] == ["grok-off"]
     assert NO_X_NOTE in client._routed_text(plan, result)
 
@@ -691,10 +691,10 @@ async def test_grok_refusing_an_x_question_falls_to_flash_medium_with_the_note(
     backends["grok"].error = BackendUnavailable("quota")
     verdicts(monkeypatch, ok("live-x", 8))
     plan, result = await ask(client, "馬斯克發了什麼")
-    assert result.via == Resolved("agy", "gemini-4-hydrogen-medium", "medium")
+    assert result.via == Resolved("agy", "gemini-helium-medium", "medium")
     assert backends["codex"].calls == []  # the stand-in comes before the chain
     text = client._routed_text(plan, result)
-    assert NO_X_NOTE in text and text.endswith("-# 自動選擇：Gemini 4 Hydrogen · Medium")
+    assert NO_X_NOTE in text and text.endswith("-# 自動選擇：Gemini Helium · Medium")
 
 
 @pytest.mark.parametrize(
@@ -739,7 +739,7 @@ async def test_a_plain_agy_failure_still_ends_a_members_own_agy_turn(
     client, backends, monkeypatch
 ) -> None:
     backends["agy"].error = RuntimeError("agy request timed out")
-    client.memory.set_model(GUILD, USER, "agy:gemini-4-hydrogen|high")
+    client.memory.set_model(GUILD, USER, "agy:gemini-helium|high")
     result = await client._answer("q", [], GUILD, USER)
     assert result.text == "Antigravity 執行失敗。請通知 Bot 管理者查看 container log。"
     assert backends["grok"].calls == [] and backends["codex"].calls == []
@@ -982,10 +982,10 @@ async def test_a_routed_mention_names_the_model_that_answered(
     monkeypatch.setattr(client, "_run_tracked", direct)
     monkeypatch.setattr(client, "_access", lambda *args: "")
     await client.on_message(message)
-    assert sent[-1].endswith("\n-# 自動選擇：Gemini 4 Hydrogen · Low")
+    assert sent[-1].endswith("\n-# 自動選擇：Gemini Helium · Medium")
     key = f"{GUILD}:{Channel.id}:{USER}"
-    assert client.threads.routed(key, 777, False)["model"] == "agy:gemini-4-hydrogen"
-    client.memory.set_model(GUILD, USER, "agy:gemini-4-hydrogen|high")
+    assert client.threads.routed(key, 777, False)["model"] == "agy:gemini-helium"
+    client.memory.set_model(GUILD, USER, "agy:gemini-helium|high")
     await client.on_message(message)
     assert "自動選擇" not in sent[-1]  # their own model: as before
 
@@ -1051,7 +1051,7 @@ def test_help_tells_members_and_the_model_about_routing(client) -> None:
     assert "自動挑模型" in client.help_guide() and "自動挑模型" in client.help_sheet()
     assert "/codex-model" in client.help_sheet().split("自動挑模型")[1]
     assert "進行中的對話維持原本的模型" in client.help_sheet()
-    assert "附圖片時依序用 Codex、Grok、Gemini 4 Hydrogen 看圖" in client.help_sheet()
+    assert "附圖片時依序用 Codex、Grok、Gemini Helium 看圖" in client.help_sheet()
     # From the table, never hard-coded (Codex on #35).
     client.routing = replace(client.routing, image=("codex|medium", "agy:claude-sonnet-5-5|high"))
     assert "附圖片時依序用 Codex、Claude Sonnet 5.5 看圖" in client.help_guide()
@@ -1119,7 +1119,7 @@ async def test_a_message_with_custom_emoji_is_still_a_judged_text_turn(
     assert answered == [(f"<:pepe:{pepe}> 這樣對嗎", [])]  # no picture went along
 
 
-ARGON_SPENT = agy_module.AgyUnavailable(
+NEON_SPENT = agy_module.AgyUnavailable(
     "agy exited with code 1: Your AI credits balance is too low to continue."
 )
 
@@ -1127,7 +1127,7 @@ ARGON_SPENT = agy_module.AgyUnavailable(
 @pytest.mark.parametrize(
     ("kind", "before"),
     [
-        ("chat", Resolved("agy", "gemini-4-hydrogen-medium", "medium")),
+        ("chat", Resolved("grok", "grok-4.7", "medium")),
         ("live-web", Resolved("codex", "gpt-5.6-luna", "high")),
         ("text", Resolved("agy", "claude-sonnet-5-5-high", "high")),
         ("code", Resolved("codex", "gpt-5.6-luna", "xhigh")),
@@ -1136,44 +1136,42 @@ ARGON_SPENT = agy_module.AgyUnavailable(
         ("advice", Resolved("codex", "gpt-5.6-luna", "high")),
     ],
 )
-async def test_the_hardest_questions_go_to_argon_and_back_to_their_old_cell_when_it_is_spent(
+async def test_the_hardest_questions_go_to_neon_and_to_their_stand_in_when_it_is_spent(
     client, backends, monkeypatch, kind, before
 ) -> None:
-    """Argon has one small weekly pool. When it is spent, a hardest question is answered where it
-    was answered before Argon, not by whatever MODEL_CHAIN tries next."""
+    """Neon spends the Gemini pool. When that is spent, a hardest question goes to the type's
+    stand-in on another pool, not to whatever MODEL_CHAIN tries next."""
     calls: list[str] = []
 
     async def run_agy(prompt, config, model, **kw):
         calls.append(model)
-        if model.startswith("gemini-4-argon"):
-            raise ARGON_SPENT
+        if model.startswith("gemini-4-neon"):
+            raise NEON_SPENT
         return await backends["agy"](prompt, config, model, **kw)
 
     monkeypatch.setattr(bot_module, "run_agy", run_agy)
     verdicts(monkeypatch, ok(kind, 10))
     plan, result = await ask(client)
-    assert calls[0] == "gemini-4-argon-medium"
+    assert calls[0] == "gemini-4-neon-medium"
     assert result.via == before
 
 
-async def test_a_spent_argon_then_a_failed_claude_still_finds_the_claude_stand_in(
+async def test_a_failed_neon_then_a_failed_claude_still_finds_the_claude_stand_in(
     client, backends, monkeypatch
 ) -> None:
     calls: list[str] = []
 
     async def run_agy(prompt, config, model, **kw):
         calls.append(model)
-        if model.startswith("gemini-4-argon"):
-            raise ARGON_SPENT
-        if model.startswith("claude"):
+        if model.startswith(("gemini-4-neon", "claude")):
             raise agy_module.AgyUnavailable("agy exited with code 1: overloaded")
         return await backends["agy"](prompt, config, model, **kw)
 
     monkeypatch.setattr(bot_module, "run_agy", run_agy)
     verdicts(monkeypatch, ok("text", 10))
     plan, result = await ask(client)
-    assert calls[:2] == ["gemini-4-argon-medium", "claude-sonnet-5-5-high"]
-    assert result.via == Resolved("agy", "gemini-4-hydrogen-high", "high")
+    assert calls[:2] == ["gemini-4-neon-medium", "claude-sonnet-5-5-high"]
+    assert result.via == Resolved("agy", "gemini-helium-high", "high")
 
 
 async def test_a_stored_route_on_a_model_agy_no_longer_offers_starts_over(
@@ -1188,15 +1186,15 @@ async def test_a_stored_route_on_a_model_agy_no_longer_offers_starts_over(
     assert plan.log["why"] == "default" and plan.route.entry != stale.entry
 
 
-async def test_a_codex_stand_in_for_argon_drops_a_level_near_codex_quota(
+async def test_a_codex_stand_in_for_neon_drops_a_level_near_codex_quota(
     client, backends, monkeypatch
 ) -> None:
-    """Argon's pool stays spent for days; its Codex stand-in must not run at full effort past
+    """Neon's pool stays spent for days; its Codex stand-in must not run at full effort past
     the Codex threshold that lowers every other Codex cell."""
     monkeypatch.setattr(bot_module, "read_rate_limits", lambda config: RateLimits(85.0, 10.0, "t"))
 
     async def run_agy(prompt, config, model, **kw):
-        raise ARGON_SPENT
+        raise NEON_SPENT
 
     monkeypatch.setattr(bot_module, "run_agy", run_agy)
     verdicts(monkeypatch, ok("code", 10))
@@ -1208,8 +1206,8 @@ async def test_a_codex_stand_in_for_argon_drops_a_level_near_codex_quota(
 async def test_a_default_route_outside_the_table_syntax_keeps_its_conversation(
     client, backends, monkeypatch
 ) -> None:
-    """DEFAULT_MODEL is written like a member's stored model (codex:<model>, a router id,
-    gpt-oss), not like a table cell. Its stored route must survive to the next message."""
+    """DEFAULT_MODEL is written like a member's stored model (codex:<model>, a router id), not
+    like a table cell. Its stored route must survive to the next message."""
     client.config = replace(client.config, default_model="codex:gpt-5.6-luna|high")
     verdicts(monkeypatch, Verdict("timeout"))
     await ask(client, "第一句")
@@ -1239,7 +1237,7 @@ async def test_a_route_on_a_switched_off_router_starts_over(client, backends, mo
     assert not plan.route.entry.startswith("local:") and plan.resume == ""
 
 
-def _quota(argon_left: float, argon_reset_hours: float, third_party_left: float = 90.0):
+def _quota(gemini_left: float, gemini_reset_hours: float, third_party_left: float = 90.0):
     from datetime import UTC, datetime, timedelta
 
     def iso(hours: float) -> str:
@@ -1248,36 +1246,14 @@ def _quota(argon_left: float, argon_reset_hours: float, third_party_left: float 
     return {
         "status": "SUCCESS",
         "command": {"name": "usage", "data": {"groups": [
-            {"name": "Gemini 4 Argon", "buckets": [
-                {"id": "gemini-argon-wtu-weekly", "window": "weekly",
-                 "remaining_fraction": argon_left / 100, "reset_time": iso(argon_reset_hours)}]},
+            {"name": "Gemini", "buckets": [
+                {"id": "gemini-weekly", "window": "weekly",
+                 "remaining_fraction": gemini_left / 100, "reset_time": iso(gemini_reset_hours)}]},
             {"name": "Third party", "buckets": [
                 {"id": "3p-weekly", "window": "weekly",
                  "remaining_fraction": third_party_left / 100, "reset_time": iso(120)}]},
         ]}},
     }  # fmt: skip
-
-
-async def test_argon_under_its_reserve_is_skipped_until_the_reset_is_near(
-    client, backends, monkeypatch
-) -> None:
-    """15% left six days before the reset is under the 20% kept for the other users of the
-    account: the question goes straight to the cell Argon replaced, with no Argon call."""
-    calls: list[str] = []
-
-    async def run_agy(prompt, config, model, **kw):
-        calls.append(model)
-        return await backends["agy"](prompt, config, model, **kw)
-
-    monkeypatch.setattr(bot_module, "run_agy", run_agy)
-    client.agy_quota.update(_quota(15.0, 144))
-    verdicts(monkeypatch, ok("chat", 10))
-    plan, result = await ask(client)
-    assert calls == ["gemini-4-hydrogen-medium"] and "argon-reserve" in plan.log["degraded"]
-    client.agy_quota.update(_quota(15.0, 12))  # a day from the reset: spend it
-    calls.clear()
-    await ask(client, "再問一次")
-    assert calls[0] == "gemini-4-argon-medium"
 
 
 async def test_claude_under_its_reserve_goes_to_its_stand_in(client, backends, monkeypatch) -> None:
@@ -1295,25 +1271,25 @@ async def test_claude_under_its_reserve_goes_to_its_stand_in(client, backends, m
     assert "claude-reserve" in plan.log["degraded"]
 
 
-async def test_a_spent_argon_is_not_tried_again_until_its_reset(
+async def test_a_spent_neon_is_not_tried_again_until_its_reset(
     client, backends, monkeypatch
 ) -> None:
     calls: list[str] = []
 
     async def run_agy(prompt, config, model, **kw):
         calls.append(model)
-        if model.startswith("gemini-4-argon"):
-            raise ARGON_SPENT
+        if model.startswith("gemini-4-neon"):
+            raise NEON_SPENT
         return await backends["agy"](prompt, config, model, **kw)
 
     monkeypatch.setattr(bot_module, "run_agy", run_agy)
     client.agy_quota.update(_quota(30.0, 144))
     verdicts(monkeypatch, ok("chat", 10))
     await ask(client)
-    assert calls[0] == "gemini-4-argon-medium"
+    assert calls[0] == "gemini-4-neon-medium"
     calls.clear()
-    await ask(client, "下一個難題")
-    assert "gemini-4-argon-medium" not in calls
+    plan, _ = await ask(client, "下一個難題")
+    assert "gemini-4-neon-medium" not in calls and "neon-spent" in plan.log["degraded"]
 
 
 async def test_grok_chat_may_use_the_x_reserve_when_the_reset_is_near(
@@ -1337,15 +1313,15 @@ async def test_grok_chat_may_use_the_x_reserve_when_the_reset_is_near(
         assert await bot._grok_usable() is usable, (hours, used)
 
 
-async def test_argon_s_claude_stand_in_is_checked_against_its_own_reserve(
+async def test_neon_s_claude_stand_in_is_checked_against_its_own_reserve(
     client, backends, monkeypatch
 ) -> None:
-    """Argon usable, Claude under its reserve: when Argon fails, Claude is not tried either."""
+    """Neon usable, Claude under its reserve: when Neon fails, Claude is not tried either."""
     calls: list[str] = []
 
     async def run_agy(prompt, config, model, **kw):
         calls.append(model)
-        if model.startswith("gemini-4-argon"):
+        if model.startswith("gemini-4-neon"):
             raise agy_module.AgyUnavailable("agy exited with code 1: overloaded")
         return await backends["agy"](prompt, config, model, **kw)
 
@@ -1353,10 +1329,12 @@ async def test_argon_s_claude_stand_in_is_checked_against_its_own_reserve(
     client.agy_quota.update(_quota(90.0, 144, third_party_left=0.05))
     verdicts(monkeypatch, ok("create", 10))
     plan, result = await ask(client)
-    assert calls == ["gemini-4-argon-medium"] and result.via == Resolved("grok", "grok-4.7", "high")
+    assert calls == ["gemini-4-neon-medium"] and result.via == Resolved("grok", "grok-4.7", "high")
 
 
-async def test_a_member_s_own_argon_respects_the_reserve_too(client, backends, monkeypatch) -> None:
+async def test_a_member_s_own_claude_respects_the_reserve_too(
+    client, backends, monkeypatch
+) -> None:
     """A /model choice, DEFAULT_MODEL or a MODEL_CHAIN entry spent the pool to zero while
     automatic choice kept off it; every agy call now checks the pool first."""
     calls: list[str] = []
@@ -1366,10 +1344,10 @@ async def test_a_member_s_own_argon_respects_the_reserve_too(client, backends, m
         return await backends["agy"](prompt, config, model, **kw)
 
     monkeypatch.setattr(bot_module, "run_agy", run_agy)
-    client.memory.set_model(GUILD, USER, "agy:gemini-4-argon|medium")
-    client.agy_quota.update(_quota(10.0, 120))  # the reserve five days out is about 13%
+    client.memory.set_model(GUILD, USER, "agy:claude-sonnet-5-5|medium")
+    client.agy_quota.update(_quota(90.0, 120, third_party_left=10.0))  # reserve: about 13%
     result = await client._answer("問題", [], GUILD, USER)
-    assert "gemini-4-argon-medium" not in calls and result.text  # answered by the chain instead
+    assert "claude-sonnet-5-5-medium" not in calls and result.text  # answered by the chain instead
 
 
 async def test_the_usage_loop_survives_a_failed_read(client, monkeypatch) -> None:
@@ -1391,7 +1369,7 @@ async def test_the_usage_loop_survives_a_failed_read(client, monkeypatch) -> Non
     monkeypatch.setattr(bot_module.asyncio, "sleep", no_wait)
     with pytest.raises(_asyncio.CancelledError):
         await client._read_agy_usage_forever()
-    assert len(reads) == 2 and client.agy_quota.summary()["gemini-argon-wtu-weekly"] == 50.0
+    assert len(reads) == 2 and client.agy_quota.summary()["gemini-weekly"] == 50.0
 
 
 @pytest.mark.parametrize("reset_at", [None, "2026-01-01T00:00:00+00:00", "not a time"])
@@ -1434,26 +1412,26 @@ def test_the_wish_target_is_checked_like_a_cell(tmp_path) -> None:
     assert routing.load_table(_table_with(tmp_path, wish=None)).wish == "codex|high"
     for bad, match in (
         ("codex", "needs a Codex effort"),
-        ("agy:gemini-4-hydrogen|max", "does not take"),
+        ("agy:gemini-helium|max", "does not take"),
     ):  # without candidates, where the strength check would stop it first
         with pytest.raises(ValueError, match=match):
             routing.load_table(_table_with(tmp_path, wish=bad, candidates={}))
     for bad, match in (
         ("codex|xhigh", "cells without a candidate: codex\\|xhigh"),
-        ("agy:gemini-4-argon|medium", "argon_failed has no stand-in for 'wish'"),
+        ("agy:gemini-4-neon|medium", "neon_failed has no stand-in for 'wish'"),
     ):
         with pytest.raises(ValueError, match=match):
             routing.load_table(_table_with(tmp_path, wish=bad))
     data = json.loads(TABLE_PATH.read_text("utf-8"))
-    data["wish"] = "agy:gemini-4-argon|medium"
-    data["degrade"]["argon_failed"]["wish"] = "codex|high"  # "wish" is a stand-in key there
+    data["wish"] = "agy:gemini-4-neon|medium"
+    data["degrade"]["neon_failed"]["wish"] = "codex|high"  # "wish" is a stand-in key there
     path = tmp_path / "routing.json"
     path.write_text(json.dumps(data), "utf-8")
-    assert routing.load_table(path).argon_failed["wish"] == "codex|high"
+    assert routing.load_table(path).neon_failed["wish"] == "codex|high"
 
 
 def test_a_wish_conversation_never_moves_to_a_weaker_target() -> None:
-    table = replace(routing.load_table(TABLE_PATH), wish="agy:gemini-4-hydrogen|low")
+    table = replace(routing.load_table(TABLE_PATH), wish="agy:gemini-helium|medium")
     stronger = Route("codex|high", "H", "code", ("old",))
     assert routing.wish_route(table, stronger) == (
         Route("codex|high", "H", routing.WISH, ("old",)),
@@ -1461,11 +1439,11 @@ def test_a_wish_conversation_never_moves_to_a_weaker_target() -> None:
     )
     weaker = Route("codex|low", "L", "code")
     assert routing.wish_route(table, weaker) == (
-        Route("agy:gemini-4-hydrogen|low", "L", routing.WISH),
+        Route("agy:gemini-helium|medium", "L", routing.WISH),
         "wish",
     )
     assert routing.wish_route(table, None) == (
-        Route("agy:gemini-4-hydrogen|low", "M", routing.WISH),
+        Route("agy:gemini-helium|medium", "M", routing.WISH),
         "wish",
     )
 
@@ -1507,13 +1485,13 @@ async def test_a_wish_target_takes_the_same_stand_ins_as_any_cell(
     table = client.routing
     client.routing = replace(
         table,
-        wish="agy:gemini-4-argon|medium",
-        argon_failed={**table.argon_failed, "wish": "codex|xhigh"},
+        wish="agy:gemini-4-neon|medium",
+        neon_failed={**table.neon_failed, "wish": "codex|xhigh"},
     )
-    client.agy_quota.update(_quota(15.0, 144))  # Argon under its reserve
+    client.agy_quota.mark_spent("gemini")
     plan = await client._route(KEY, None, GUILD, USER, "許願", [], False, True, wish=True)
     assert plan.target == Resolved("codex", client.config.codex_model, "xhigh")
-    assert plan.log["degraded"] == ["argon-reserve"] and plan.route.kind == routing.WISH
+    assert plan.log["degraded"] == ["neon-spent"] and plan.route.kind == routing.WISH
     # Codex near its quota drops a level on the wish target too.
     client.routing = table
     monkeypatch.setattr(bot_module, "read_rate_limits", lambda config: RateLimits(95, 10, "test"))
@@ -1524,7 +1502,7 @@ async def test_a_wish_target_takes_the_same_stand_ins_as_any_cell(
 async def test_the_wish_command_routes_its_opening_turn_to_the_wish_target(
     client, backends, monkeypatch
 ) -> None:
-    asked = verdicts(monkeypatch, ok("chat", 2))  # judged, this would go to Hydrogen low
+    asked = verdicts(monkeypatch, ok("chat", 2))  # judged, this would go to Helium
 
     async def run_tracked(key, owner, show, start):
         return await start(None, None)
@@ -1557,14 +1535,14 @@ def test_a_wish_conversation_whose_strength_is_unknown_keeps_its_target() -> Non
         "wish-unranked",
     )
     bare = replace(table, candidates={})  # no strengths at all
-    on_hydrogen = Route("agy:gemini-4-hydrogen|xhigh", "X", "chat")
+    on_hydrogen = Route("agy:gemini-helium|xhigh", "X", "chat")
     assert routing.wish_route(bare, on_hydrogen) == (
-        Route("agy:gemini-4-hydrogen|xhigh", "X", routing.WISH),
+        Route("agy:gemini-helium|xhigh", "X", routing.WISH),
         "wish-unranked",
     )
     # A target without its stand-in for wish turns is not kept, ranked or not.
-    on_argon = Route("agy:gemini-4-argon|medium", "X", "code")
-    assert routing.wish_route(bare, on_argon) == (Route("codex|high", "X", routing.WISH), "wish")
+    on_neon = Route("agy:gemini-4-neon|medium", "X", "code")
+    assert routing.wish_route(bare, on_neon) == (Route("codex|high", "X", routing.WISH), "wish")
     on_wish = Route("codex|high", "H", routing.WISH)
     assert routing.wish_route(bare, on_wish) == (on_wish, "kept")
 
@@ -1572,7 +1550,7 @@ def test_a_wish_conversation_whose_strength_is_unknown_keeps_its_target() -> Non
 def test_with_jev_off_the_wish_target_comes_from_routing_json_or_its_default(
     tmp_path, monkeypatch, caplog
 ) -> None:
-    hydrogen = "agy:gemini-4-hydrogen|high"
+    hydrogen = "agy:gemini-helium|high"
     assert routing.wish_table(_table_with(tmp_path, wish=hydrogen)).wish == hydrogen
     missing = tmp_path / "missing.json"
     table = routing.wish_table(missing)
@@ -1610,7 +1588,7 @@ async def test_a_member_with_their_own_model_keeps_it_for_a_wish(
     client, backends, monkeypatch
 ) -> None:
     asked = verdicts(monkeypatch, ok("code", 9))
-    client.memory.set_model(GUILD, USER, "agy:gemini-4-hydrogen|high")
+    client.memory.set_model(GUILD, USER, "agy:gemini-helium|high")
     # The member's own model answers the wish conversation, unrouted, like any other.
     assert (
         await client._route(KEY, None, GUILD, USER, "幫我潤飾公告", [], False, True, wish=True)
@@ -1626,7 +1604,7 @@ async def test_a_wish_thread_recorded_without_a_route_still_goes_to_the_wish_tar
     # Codex re-review: a wish opened before wishes were routed (or on a member's own model) is
     # marked in WishStore, but its ThreadStore entry has no route, so it was never found.
     asked = verdicts(monkeypatch, ok("chat", 2))
-    own = "agy:gemini-4-hydrogen|high"
+    own = "agy:gemini-helium|high"
     client._remember(KEY, "agy-wish", 42, False, own)  # no route
     client.wishes.mark_thread("agy-wish", GUILD, USER)
     turns = {"agy-wish": [Turn("user", "幫我潤飾公告", USER), Turn("assistant", "初稿如下")]}
