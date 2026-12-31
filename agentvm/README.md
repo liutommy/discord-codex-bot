@@ -94,8 +94,11 @@ file may have 8 MB.
    `state` has to be short, because macOS limits the length of socket paths.
 6. `python3 manager.py CONFIG.json`
 
-The disks of the members in `state` are not part of the nightly backup. They are working space of up
-to 10 GB each; what a task finishes is sent to the member.
+Set `copies` to a folder outside `state` but on the same volume. When a VM ends and the last copy of
+its disk is older than 20 hours, the manager copies the disk there. The copy shares its blocks with
+the disk, so it is there at once and needs space only for what changes later. To restore a disk, stop
+the manager and copy `<copies>/<member>.img` to `<state>/disks/`. A `reset` deletes the copy too.
+The copies are on the same Mac and do not survive its loss.
 
 The manager may be killed at any time. Its successor ends the VMs that it left before it accepts
 calls.
