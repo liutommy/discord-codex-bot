@@ -2,18 +2,20 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import functools
 import hashlib
 import io
 import json
 import logging
 import logging.handlers
 import re
+import signal
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, timedelta
 from datetime import datetime as _dt
-from pathlib import Path, PurePath
+from pathlib import Path
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -27,6 +29,7 @@ from . import (
     cardscan,
     channel_history,
     characters,
+    computer,
     earlier,
     embedfix,
     gemini,
@@ -36,10 +39,8 @@ from . import (
     instructions,
     quota,
     routing,
-    sandbox,
     search,
     tags,
-    vmagent,
     xsearch,
 )
 from .access import check_access
@@ -49,6 +50,7 @@ from .agy import AgyUnavailable, read_usage, run_agy
 from .alerts import Alerter, login_watch
 from .announce import announce_loop
 from .attachments import (
+    agent_files_root,
     download_attachment,
     extract_text,
     remove_dir,
@@ -238,6 +240,10 @@ QUEUE_FULL_MESSAGE = "目前排隊已滿，請稍後再試。"
 # Discord closes an interaction's token 15 minutes after the command or click. A local model may
 # take longer (LOCAL_LLM_TIMEOUT_SECONDS), so past this an answer is posted in the channel.
 INTERACTION_LIFETIME = timedelta(minutes=14)
+QUEUE_RETRY_SECONDS = 5.0
+SHUT_DOWN_SECONDS = 12.0  # within stop_grace_period in compose.yaml
+INTERRUPTED = "⚠️ Bot 重新啟動，這次回答中斷了，請再問一次。"
+NOT_SENT = "（Discord 不收這些檔案，它們還在虛擬電腦的 /work/out：{names}）"
 
 
 LINK_DELETE_FAILED = "刪除失敗，請稍後再試。"
@@ -256,14 +262,22 @@ class SlashPlaceholder:
     INTERACTION_LIFETIME it is replaced once by LATE_NOTICE, the cancel button kept, and painted
     no more: the token closes soon after, and the answer then goes to the channel."""
 
-    def __init__(self, interaction) -> None:
-        self.interaction = interaction
+    def __init__(self, interaction, follow: bool = False) -> None:
+        # `follow`: past that, progress goes on in a message in the channel, for work in the VM.
+        self.interaction, self.follow = interaction, follow
         self.retired = False
         self.view = None
+        self.moved = None  # the message in the channel that takes over from the interaction's
 
     async def show(self, text: str, view) -> None:
-        if self.retired and view is not None:  # a cancellation (no view) still gets through
-            return
+        if self.retired:
+            with contextlib.suppress(discord.HTTPException):
+                if self.moved is not None:
+                    await self.moved.edit(content=text, view=view)
+                elif self.follow and view is not None and self.interaction.channel is not None:
+                    self.moved = await self.interaction.channel.send(text, view=view)
+            if view is not None:  # a cancellation (no view) still gets through
+                return
         self.view = view
         with contextlib.suppress(discord.HTTPException):
             await self.interaction.edit_original_response(content=text, view=view)
@@ -282,6 +296,24 @@ class SlashPlaceholder:
         self.retired = True
         with contextlib.suppress(discord.HTTPException):
             await self.interaction.edit_original_response(content=LATE_NOTICE, view=self.view)
+
+    async def clear(self) -> None:
+        """The answer is there: the progress in the channel goes."""
+        if self.moved is not None:
+            with contextlib.suppress(discord.HTTPException):
+                await self.moved.delete()
+
+    async def give_way(self) -> bool:
+        """Makes room for an answer that comes as a new message. Whether that has to go to the
+        channel, the interaction being too old."""
+        late = interaction_expired(self.interaction) and self.interaction.channel is not None
+        if late:
+            await self.retire()
+            await self.clear()
+        else:
+            with contextlib.suppress(discord.HTTPException):
+                await self.interaction.delete_original_response()
+        return late
 
 
 def failure_text(backend: str, error: BaseException, prefix: str) -> str:
@@ -527,7 +559,6 @@ READ_TAGS = (
     RECALL_TAG,
     FETCH_TAG,
     search.WEB_TAG,
-    sandbox.RUN_TAG,
     apis.API_TAG,
     earlier.EARLIER_TAG,
     channel_history.HISTORY_TAG,
@@ -539,22 +570,25 @@ READ_TAGS = (
 _READ_ATTRS = r'(?:(?:[^<>"]|"[^"]{0,2000}"){0,4000}|[^<>]{0,2500})'  # stray quote: the plain one
 _READ_NAME = r"(?:search|recall|fetch|web|api|earlier|history|xsearch|cardscan)(?![a-z_])"
 BROKEN_READ = re.compile(
-    # A <run> body goes to its </run> but never past the next <run>: an answer full of unclosed
-    # ones would otherwise be read to the end again from each of them.
-    rf"<run(?![a-z_]){_READ_ATTRS}>(?:(?!<run(?![a-z_]))[\s\S]){{0,20000}}?</run>"
     # The others may carry their value as a body (<web>q</web>) instead of an attribute.
-    rf"|<{_READ_NAME}{_READ_ATTRS}>(?:[^<]{{0,2000}}</{_READ_NAME}>)?"
-    # Cut off: a <run> whose </run> never came, another read tag stopping before its ">".
-    rf"|<run(?![a-z_])[^<>]{{0,2000}}>(?:(?!<run(?![a-z_]))[\s\S]){{0,20000}}\Z"
+    rf"<{_READ_NAME}{_READ_ATTRS}>(?:[^<]{{0,2000}}</{_READ_NAME}>)?"
+    # Cut off: a read tag stopping before its ">".
     rf"|<{_READ_NAME}\s[^<>\n]{{0,2500}}$",
     re.M,
 )
-# Every read round spent and the model still asking: what it asked for last is not read.
+# A model that only sends tags nobody can read, or the same ones again, is asked once more.
 READS_SPENT = (
-    '<RESULT kind="error">\nThe read limit for this question is used up; nothing more will be'
-    " read. Answer with what you have.\n</RESULT>"
+    '<RESULT kind="error">\nYour last requests failed, could not be read or were all the same; no'
+    " more will be carried out. Answer with what you have.\n</RESULT>"
 )
-READS_SPENT_MESSAGE = "（⚠️ 查詢次數用完了，還沒整理出答案；請換個問法再問一次。）"
+READS_SPENT_MESSAGE = "（⚠️ 沒有整理出答案；請換個問法再問一次。）"
+TAKEN_OVER = (
+    "Another model began this answer and could not go on. YOUR_STEP is what it did and RESULT what"
+    " it got back. Its files are in the VM. Go on from there and do not repeat a finished step."
+)
+# Of what an answer has read so far, for a model that takes it over: the last images and results.
+REPLAYED_IMAGES, REPLAYED_CHARS = 4, 100_000
+PING_AFTER_SECONDS = 60.0  # of work: by then the member may have stopped watching
 
 
 def request_only(answer: str) -> bool:
@@ -574,8 +608,6 @@ def unserved_reads(answer: str, config: Config, has_apis: bool) -> list[str]:
     for tag in READ_TAGS:
         rest = tags.strip(tag, rest)
     problems = [f"{tag}: not in the documented form" for tag in tags.findall(BROKEN_READ, rest)]
-    if sandbox.extract_runs(answer) and not sandbox.available(config):
-        problems.append("<run>: there is no sandbox here; answer without running code")
     calls = list(dict.fromkeys(tags.findall(apis.API_TAG, answer)))
     if calls and not has_apis:
         problems.append("<api>: no APIs are registered here")
@@ -591,11 +623,6 @@ def unserved_reads(answer: str, config: Config, has_apis: bool) -> list[str]:
             "history",
             len(channel_history.requested(answer)),
             channel_history.MAX_READS_PER_ROUND,
-        ),
-        (
-            "run",
-            len(tags.findall(sandbox.RUN_TAG, answer)) if sandbox.available(config) else 0,
-            sandbox.MAX_RUNS_PER_ROUND,
         ),
     )
     for name, asked, limit in limits:
@@ -989,7 +1016,8 @@ class DiscordCodexClient(discord.Client):
             lambda handle, since_id, **page: xsearch.recent_posts(config, handle, since_id, **page),
             config.x_tracking_interval_minutes,
         )
-        self.agents = vmagent.AgentTasks(config, self._ask_agent_model)
+        self.computers = computer.Computers()
+        self.closing = False
         # Operator commands (python -m discord_codex_bot.admin) run here, in this process, so
         # they go through the same in-memory stores and checks as members' own commands.
         self.admin = AdminServer(self, admin_root(config))
@@ -1129,14 +1157,6 @@ class DiscordCodexClient(discord.Client):
                     callback=self.image_command,
                 )
             )
-        if vmagent.enabled(config):
-            self.tree.add_command(
-                app_commands.Command(
-                    name=f"{prefix}-agent",
-                    description="交辦任務：Bot 在你專屬的 Linux 電腦裡動手做到完成",
-                    callback=self.agent_command,
-                )
-            )
         self.tree.add_command(
             app_commands.Command(
                 name=f"{prefix}-embedfix",
@@ -1146,6 +1166,7 @@ class DiscordCodexClient(discord.Client):
         )
 
     async def setup_hook(self) -> None:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, self._on_sigterm)
         # Scratch files of writes killed mid-way (atomic_write only cleans up after its errors).
         try:
             if removed := await asyncio.to_thread(self.memory.sweep_scratch):
@@ -1195,6 +1216,21 @@ class DiscordCodexClient(discord.Client):
                 LOGGER.exception("Command sync failed for guild %d; is the bot invited?", guild_id)
                 continue
             LOGGER.info("Registered %d commands for guild %d", len(commands), guild_id)
+
+    def _on_sigterm(self) -> None:
+        if not self.closing:
+            self.closing = True
+            self._shutdown = asyncio.create_task(self._shut_down())
+
+    async def _shut_down(self) -> None:
+        """SIGTERM, as a deployment sends it: says so on every answer under way, whose message
+        would otherwise show progress for good, and stops the commands in the VMs."""
+        for task in list(self.active.values()):
+            task.cancel()
+        until = time.monotonic() + SHUT_DOWN_SECONDS
+        while self.active and time.monotonic() < until:  # noqa: ASYNC110
+            await asyncio.sleep(0.1)
+        await self.close()
 
     async def close(self) -> None:
         self.admin.stop()
@@ -1518,8 +1554,6 @@ class DiscordCodexClient(discord.Client):
             task = getattr(self, "_grok_models_task", None)
             if task is None or task.done():
                 self._grok_models_task = asyncio.create_task(self._load_grok_models())
-        if vmagent.enabled(self.config) and not getattr(self, "_agent_recovery", None):
-            self._agent_recovery = asyncio.create_task(self.agents.after_restart(self))
         if self.config.default_model.startswith(f"{GROK}:") and not self.config.model_chain:
             LOGGER.warning(
                 "DEFAULT_MODEL is Grok but MODEL_CHAIN is empty: turns Grok cannot take (GIF/WebP "
@@ -1814,6 +1848,7 @@ class DiscordCodexClient(discord.Client):
             emoji_reply=self.config.emoji_reply,  # read only with emoji on (_features)
             image=self.images.enabled,
             cards=cardscan.enabled(self.config),
+            computer=computer.enabled(self.config),
             sources=self._sources(),
         )
         docs = [d for d in (apis.render_doc(self.apis), cardscan.render_doc(self.config)) if d]
@@ -1830,6 +1865,7 @@ class DiscordCodexClient(discord.Client):
             emoji_reply=self.config.emoji_reply,  # read only with emoji on (_features)
             image=self.images.enabled,
             cards=cardscan.enabled(self.config),
+            computer=computer.enabled(self.config),
             sources=self._sources(),
         )
 
@@ -1865,11 +1901,11 @@ class DiscordCodexClient(discord.Client):
         self,
         urls: list[str],
         out_dir: Path,
-        on_video_slow: Callable[[], Awaitable[None]] | None,
+        on_note: Callable[[str], Awaitable[None]] | None,
     ) -> str:
         """Describe the videos among `urls` (YouTube, X clips) as untrusted background blocks.
         The work races a timer: a clip that takes longer than VIDEO_INTERIM_AFTER_SECONDS fires
-        on_video_slow once (the caller shows a "still watching" notice) and then finishes."""
+        on_note once (the caller shows a "still watching" notice) and then finishes."""
         targets = [u for u in urls if has_video(u)][: self.config.link_max_urls]
         if not targets or not gemini.available(self.config):
             return ""
@@ -1892,8 +1928,8 @@ class DiscordCodexClient(discord.Client):
                     asyncio.shield(task), self.config.video_interim_after_seconds
                 )
             except TimeoutError:
-                if on_video_slow is not None:
-                    await on_video_slow()
+                if on_note is not None:
+                    await on_note(VIDEO_INTERIM)
                 blocks = await task
         except asyncio.CancelledError:
             task.cancel()  # the shield is against the timer only, not against the member's ❌
@@ -1945,7 +1981,7 @@ class DiscordCodexClient(discord.Client):
         effort: str = "",
         resume: str = "",
         previews: dict[str, Preview] | None = None,
-        on_video_slow: Callable[[], Awaitable[None]] | None = None,
+        on_note: Callable[[str], Awaitable[None]] | None = None,
         on_delta: Callable[[str], Awaitable[None]] | None = None,
         channel_id: int | None = None,
         routed: Resolved | None = None,
@@ -1990,6 +2026,13 @@ class DiscordCodexClient(discord.Client):
             async def on_delta(text: str) -> None:
                 # Each part-way answer too: a member never sees `:name:` turn into the emoji.
                 await painted(emoji_out(text, True))
+
+        if on_delta is not None and computer.enabled(self.config):
+            whole = on_delta
+
+            async def on_delta(text: str) -> None:
+                if (shown := computer.before_steps(text)).strip():
+                    await whole(shown)
 
         stored = self._stored(guild_id, user_id)
         choice = self._choice(stored)
@@ -2042,7 +2085,7 @@ class DiscordCodexClient(discord.Client):
         drop_resume = fell_back  # only the caller's id is foreign; later recall rounds chain
         first: tuple[str, dict] | None = None  # the question as first asked, for a spare
         results: list[str] = []  # every recall round's results so far, oldest first
-        result_images: list[Path] = []  # and the screenshots / sandbox images they came with
+        result_images: list[Path] = []  # and the images they came with
         # Snapshot before dispatch: even if a spare or a failed resume starts a new backend
         # thread, <earlier/> still refers to the Discord conversation this request continued.
         earlier_key = ThreadStore.key(guild_id, channel_id, user_id)
@@ -2076,7 +2119,13 @@ class DiscordCodexClient(discord.Client):
             if via.backend == LOCAL:
                 async with self._thread_turn(kw.get("resume") or ""):
                     return await call_backend(via, text, **kw)
-            return await self.queue.run(lambda: call_backend(via, text, **kw))
+            while True:
+                try:
+                    return await self.queue.run(lambda: call_backend(via, text, **kw))
+                except QueueFullError:
+                    if not vm.used:
+                        raise
+                    await asyncio.sleep(QUEUE_RETRY_SECONDS)  # the work is not lost
 
         async def call_backend(via, text: str, **kw) -> CodexResult:
             if via.backend == GROK:
@@ -2111,7 +2160,7 @@ class DiscordCodexClient(discord.Client):
             nonlocal target, fell_back, spares, drop_resume, first
             kw.setdefault("on_delta", on_delta)
             if kw.get("raw"):
-                results.append(text.removesuffix(ANSWER_NOW))
+                results.append(text.removesuffix(ANSWER_NOW).removesuffix(computer.GO_ON))
                 result_images.extend(kw.get("images", ()))
             else:
                 first = (text, dict(kw))
@@ -2151,11 +2200,17 @@ class DiscordCodexClient(discord.Client):
                         # asked; the spare holds none of it. Ask it the whole question again,
                         # with every result read so far.
                         text, asked = first
+                        done = computer.newest(results, REPLAYED_CHARS)
+                        if vm.used:
+                            done.insert(0, TAKEN_OVER)
                         kw = {
                             **asked,
                             "on_delta": kw["on_delta"],
-                            "images": [*asked.get("images", ()), *result_images],
-                            "links": "\n\n".join(b for b in (asked.get("links"), *results) if b),
+                            "images": [
+                                *asked.get("images", ()),
+                                *result_images[-REPLAYED_IMAGES:],
+                            ],
+                            "links": "\n\n".join(b for b in (asked.get("links"), *done) if b),
                         }
                         kw.pop("resume", None)
                         if spare_history:
@@ -2167,12 +2222,16 @@ class DiscordCodexClient(discord.Client):
         earlier_images: list[Path] = []
         self.config.attachment_dir.mkdir(parents=True, exist_ok=True)
         link_dir = request_dir(self.config)
-        deliver_dir = request_dir(self.config)
-        delivered: list[Path] = []  # sandbox-made files handed to the member with the answer
-        handed_over = False  # deliver_dir became the answer's generated_dir: the caller removes it
+        work_dir = request_dir(self.config, agent_files_root(self.config))
+        handed_over = False  # work_dir became the answer's generated_dir: the caller removes it
+        broken_off = True  # until there is an answer
+        vm = computer.Computer(self.config, self.computers, user_id, work_dir, on_note)
         try:
             documents: list[str] = []
+            in_vm: list[str] = []
             for attachment in attachments:
+                if vm.on:
+                    in_vm.append(vm.give(attachment.filename, attachment.read))
                 kind, suffix = validate_attachment(
                     attachment.content_type, attachment.filename, attachment.size, self.config
                 )
@@ -2187,6 +2246,8 @@ class DiscordCodexClient(discord.Client):
                     finally:
                         remove_request_dir(saved)
                     documents.append(f'<FILE name="{attachment.filename}">\n{text}\n</FILE>')
+            if in_vm:
+                documents.append(f"In your computer, whole: {'、'.join(in_vm)}")
             files = "\n\n".join(documents)
             permanent = self.permanent.index_text()
             pending = render_pending(self.reminders.for_user(user_id))
@@ -2210,7 +2271,7 @@ class DiscordCodexClient(discord.Client):
             found = find_urls(prompt, self.config.link_max_urls)
             links, shots = await link_blocks(found, self.config, link_dir, previews)
             images.extend(shots)
-            video = await self._understand_videos(found, link_dir, on_video_slow)
+            video = await self._understand_videos(found, link_dir, on_note)
             links = "\n\n".join(block for block in (links, video) if block)
             replay = {"history": history} if history else {}
             result = await turn(
@@ -2229,46 +2290,45 @@ class DiscordCodexClient(discord.Client):
                 recent=recent,
             )
             # On-demand reads (search snippets / paged recall): the Bot executes the request and
-            # feeds the result back into the same thread. Bounded by MEMORY_RECALL_ROUNDS.
+            # feeds the result back into the same thread, for as many rounds as the model takes.
+            # So with the steps in the member's VM.
             # Registered-API answers are kept for the whole turn: a model that re-sends the same
             # query (one sent an identical Leaguepedia query three times) must not spend the
             # source's quota again to be told the same thing.
             api_seen: dict[tuple[str, str], str] = {}
             x_seen: dict[str, str] = {}  # same for X searches: each one is a Grok session
             scanned: dict[Path, str] = {}  # card scans of this answer, by image
-            for _ in range(self.config.memory_recall_rounds):
-                if not request_only(result.text):
+            unread_rounds = 0  # in a row that bring nothing new
+            fetches = 0
+            rounds: set[str] = set()  # each request with its results
+            while unread_rounds < computer.MAX_BROKEN:
+                step, waited = computer.asked(result.text), False
+                if not step and not request_only(result.text):
                     break  # an answer that merely quotes a tag (e.g. from a page) is an answer
-                wanted = extract_read_requests(result.text)
-                urls = extract_fetch_tags(result.text)[: self.config.link_max_urls]
-                queries = search.extract_web_queries(result.text)
+                reply = computer.without_steps(result.text)
+                wanted = extract_read_requests(reply)
+                urls = extract_fetch_tags(reply)[: self.config.link_max_urls]
+                queries = search.extract_web_queries(reply)
                 x_queries = (
-                    xsearch.extract_xsearch_queries(result.text)
-                    if xsearch.enabled(self.config)
-                    else []
+                    xsearch.extract_xsearch_queries(reply) if xsearch.enabled(self.config) else []
                 )
-                runs = sandbox.extract_runs(result.text) if sandbox.available(self.config) else []
-                api_calls = apis.extract_api_calls(result.text) if self.apis else []
-                earlier_turns = earlier.requested_turns(result.text)
-                history_reads = channel_history.requested(result.text)[
+                api_calls = apis.extract_api_calls(reply) if self.apis else []
+                earlier_turns = earlier.requested_turns(reply)
+                history_reads = channel_history.requested(reply)[
                     : channel_history.MAX_READS_PER_ROUND
                 ]
-                scans = (
-                    cardscan.extract_requests(result.text) if cardscan.enabled(self.config) else []
-                )
-                unserved = unserved_reads(result.text, self.config, bool(self.apis))
-                if not (
+                scans = cardscan.extract_requests(reply) if cardscan.enabled(self.config) else []
+                unserved = unserved_reads(reply, self.config, bool(self.apis))
+                served = bool(
                     wanted
                     or urls
                     or queries
-                    or x_queries
                     or scans
-                    or runs
                     or api_calls
                     or earlier_turns
                     or history_reads
-                    or unserved
-                ):
+                )
+                if not (served or x_queries or unserved or step):
                     break
                 blocks = [
                     f'<RESULT kind="{kind}" scope="{scope}" target="{target}">\n'
@@ -2296,6 +2356,7 @@ class DiscordCodexClient(discord.Client):
                             "這個查詢沒有執行；用已有的結果回答）\n</RESULT>"
                         )
                         continue
+                    served = True  # not for a refused one: that must come to an end
                     if block is None:
                         block = x_seen[query] = await self._x_search(query, guild_id, user_id)
                     else:
@@ -2318,21 +2379,12 @@ class DiscordCodexClient(discord.Client):
                         body = f"（與稍早完全相同的查詢，沿用當時的結果）\n{body}"
                     blocks.append(apis.render_result(name, path, body))
                 extra: list[Path] = []
-                for i, (lang, code) in enumerate(runs):
-                    try:
-                        ran = await sandbox.run_code(lang, code, self.config, link_dir / f"run{i}")
-                    except (aiohttp.ClientError, TimeoutError, ValueError) as error:
-                        ran = sandbox.RunResult(
-                            -1, False, "", f"沙盒無法使用：{type(error).__name__}"
-                        )
-                    blocks.append(sandbox.render_result(lang, ran))
-                    for produced in ran.files:
-                        delivered.append(self._keep_for_member(produced, deliver_dir))
-                        if produced.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp", ".gif"):
-                            extra.append(produced)
-                for i, (url, render) in enumerate(urls):
+                for url, render in urls:
+                    # A directory each: every round's page has a file called page.jpg, and the
+                    # computer reads it only at its next step.
+                    fetches += 1
                     fetched, shots = await fetch_or_render(
-                        url, self.config, link_dir / f"fetch{i}", render
+                        url, self.config, link_dir / f"fetch{fetches}", render
                     )
                     blocks.append(f'<LINK url="{url}">\n{fetched}\n</LINK>')
                     extra.extend(shots)
@@ -2365,10 +2417,30 @@ class DiscordCodexClient(discord.Client):
                     blocks.append(block)
                     earlier_images.extend(downloaded)
                     extra.extend(downloaded)
+                names: list[str] = []
+                if vm.on:
+                    names = [
+                        vm.give(path.name, functools.partial(asyncio.to_thread, path.read_bytes))
+                        for path in extra
+                    ]
+                if step:
+                    began = time.monotonic()
+                    served_step, block, shots = await vm.carry_out(result.text)
+                    waited = time.monotonic() - began >= computer.WAIT_SECONDS
+                    served |= served_step
+                    blocks.append(block)
+                    extra.extend(shots)
+                    results.append(f"<YOUR_STEP>\n{result.text}\n</YOUR_STEP>")
                 recalled = "\n\n".join(blocks)
+                this = computer.CHANGING.sub("", f"{result.text}\n{recalled}")
+                if names:  # not part of `this`: the same picture gets another name each time
+                    recalled += f"\n\nThe images are in your computer too: {'、'.join(names)}"
+                news = served and (waited or this not in rounds)
+                rounds.add(this)
+                unread_rounds = 0 if news else unread_rounds + 1
                 recalled = defang(recalled)  # results are not the member: no USER_MESSAGE in them
                 result = await turn(
-                    recalled + ANSWER_NOW,
+                    recalled + (computer.GO_ON if step else ANSWER_NOW),
                     images=tuple(extra),
                     resume=result.thread_id,
                     raw=True,
@@ -2376,8 +2448,8 @@ class DiscordCodexClient(discord.Client):
                     plain=persona_off,
                 )
             else:
-                if request_only(result.text):
-                    LOGGER.warning("Read rounds spent guild=%s user=%s", guild_id, user_id)
+                if request_only(result.text) or computer.asked(result.text):
+                    LOGGER.warning("Unreadable tags guild=%s user=%s", guild_id, user_id)
                     result = await turn(
                         READS_SPENT + ANSWER_NOW,
                         resume=result.thread_id,
@@ -2385,7 +2457,7 @@ class DiscordCodexClient(discord.Client):
                         personal_style=style,
                         plain=persona_off,
                     )
-                    if request_only(result.text):
+                    if request_only(result.text) or computer.asked(result.text):
                         result = replace(result, text=READS_SPENT_MESSAGE)
             own = split_quoted(prompt)[1]  # a replied-to message is not the member asking
             text, unread, refused = await self._apply_action_tags(
@@ -2462,12 +2534,14 @@ class DiscordCodexClient(discord.Client):
             await self.alerts.record_success(target.backend)
             generated_dir = result.generated_dir
             outgoing = tuple(result.images)  # not `images`: that list is cleaned up in finally
-            if delivered:
+            limit = self._filesize_limit(self.get_guild(guild_id) if guild_id else None)
+            made, left_behind = await vm.collect(limit)
+            if made:
                 if generated_dir is None:
-                    generated_dir, handed_over = deliver_dir, True  # removed after sending
+                    generated_dir, handed_over = work_dir, True  # removed after sending
                 else:
-                    delivered = [self._keep_for_member(path, generated_dir) for path in delivered]
-                outgoing += tuple(delivered)
+                    made = [self._keep_for_member(path, generated_dir) for path in made]
+            messages = computer.batches([*outgoing, *made], limit) or [()]
             # A fallback is not announced in the answer: the member gains nothing from it, and
             # /status shows the last one. The thread id is dropped so nothing tries to resume it
             # back on Codex.
@@ -2476,15 +2550,18 @@ class DiscordCodexClient(discord.Client):
                 # The id the caller records is the one the next turn resumes; a backend that
                 # starts a new id (a spare, a failed resume, a tag retry) keeps the wish mode.
                 self.wishes.mark_thread(thread_id, guild_id, user_id)
+            broken_off = False
             return CodexResult(
-                truncate(text, self.config.max_response_chars),
-                outgoing,
+                truncate(text, self.config.max_response_chars) + left_behind,
+                messages[0],
                 generated_dir,
                 # A routed turn keeps its spare's thread: the caller records it under the spare
                 # that made it (`_routed_memo`), and the conversation goes on from there.
                 thread_id,
                 result.resumed and not (fell_back and routed is None),
                 via=target,
+                more=tuple(messages[1:]),
+                worked=time.time() - vm.status.began if vm.ready else 0.0,
             )
         except QueueFullError:
             return CodexResult(QUEUE_FULL_MESSAGE)
@@ -2500,8 +2577,9 @@ class DiscordCodexClient(discord.Client):
             for path in (*images, *earlier_images):
                 remove_request_dir(path)
             remove_dir(link_dir)
+            await vm.close(broken_off)
             if not handed_over:  # the sweep skips a live directory, so every path releases it
-                remove_dir(deliver_dir)
+                remove_dir(work_dir)
 
     @contextlib.asynccontextmanager
     async def _thread_turn(self, thread_id: str):
@@ -3298,11 +3376,40 @@ class DiscordCodexClient(discord.Client):
         # Discord caps a message at 10 attachments; generated images are deleted after sending.
         return [discord.File(path) for path in result.images[:10]]
 
+    @staticmethod
+    async def _post(post, chunks: list[str], keyword: str, files: list[discord.File], view):
+        """`post` with the first chunk and its files. When Discord refuses the files, the answer
+        goes without them and a further chunk names them."""
+        try:
+            return await post(content=chunks[0], view=view, **{keyword: files})
+        except discord.HTTPException:
+            if not files:
+                raise
+            LOGGER.exception("Files refused by Discord")
+            chunks.append(NOT_SENT.format(names="、".join(file.filename for file in files)))
+            return await post(content=chunks[0], view=view, **{keyword: []})
+
+    @staticmethod
+    async def _post_rest(send, result: CodexResult, user_id: int) -> None:
+        """The files that the answer's own message does not hold, and a word to a member who has
+        waited for long enough to look away: an edited placeholder notifies nobody."""
+        for batch in result.more:
+            try:
+                await send(files=[discord.File(path) for path in batch])
+            except discord.HTTPException:
+                LOGGER.exception("Files refused by Discord")
+                await send(content=NOT_SENT.format(names="、".join(path.name for path in batch)))
+        if result.worked >= PING_AFTER_SECONDS:
+            ping = discord.AllowedMentions(
+                everyone=False, roles=False, users=[discord.Object(id=user_id)]
+            )
+            await send(content=f"<@{user_id}> 做好了，結果在上面。", allowed_mentions=ping)
+
     # ----- slash commands --------------------------------------------------------------------
 
     async def _run_tracked(self, key: str, owner_id: int, show, start):
         """Run one answer as a task the member can cancel (❌ on the placeholder, or -stop).
-        `show(text, view)` paints the placeholder; `start(on_video_slow)` returns the answer
+        `show(text, view)` paints the placeholder; `start(on_note)` returns the answer
         coroutine. Returns the CodexResult, or None when the request was cancelled."""
         config = self.config
         longest = max(
@@ -3310,21 +3417,23 @@ class DiscordCodexClient(discord.Client):
             config.local_llm_timeout_seconds + config.local_llm_queue_wait_seconds,
             config.image_gen_timeout_seconds + config.image_gen_queue_wait_seconds,
         )
-        view = CancelView(owner_id, timeout=longest + 300)  # queueing and setup on top
+        # Queueing and setup on top; work in the VM takes as long as it takes.
+        view = CancelView(owner_id, timeout=None if computer.enabled(config) else longest + 300)
         await show(THINKING, view)
 
-        async def on_video_slow() -> None:
-            await show(VIDEO_INTERIM, view)
+        async def on_note(text: str) -> None:
+            await show(text, view)
 
-        task = asyncio.create_task(start(on_video_slow, self._streamer(show, view)))
+        task = asyncio.create_task(start(on_note, self._streamer(show, view)))
         view.task = task
         self.active[key] = task
         try:
             return await task
         except asyncio.CancelledError:
-            await show(CANCELLED, None)
+            await show(INTERRUPTED if self.closing else CANCELLED, None)
             return None
         finally:
+            view.stop()
             if self.active.get(key) is task:
                 self.active.pop(key, None)
 
@@ -3469,31 +3578,39 @@ class DiscordCodexClient(discord.Client):
             pointed is not None,
         )
         # The deferred "thinking" response would hang past the interaction's lifetime.
-        placeholder = SlashPlaceholder(interaction)
+        placeholder = SlashPlaceholder(interaction, follow=computer.enabled(self.config))
         late_notice = asyncio.create_task(placeholder.retire_when_late())
         try:
-            result = await self._answer(
-                prompt,
-                [],
-                interaction.guild_id,
+            result = await self._run_tracked(
+                key,
                 user_id,
-                resume=resume,
-                channel_id=interaction.channel_id,
-                conversation_channel=interaction.channel,
-                replied_to=getattr(interaction.message, "id", None),
-                recent=recent,
-                previews=previews,
-                entry=REDO_ENTRY,
-                **self._routed_kw(routed),
+                placeholder.show,
+                lambda on_note, on_delta: self._answer(
+                    prompt,
+                    [],
+                    interaction.guild_id,
+                    user_id,
+                    resume=resume,
+                    on_note=on_note,
+                    on_delta=on_delta,
+                    channel_id=interaction.channel_id,
+                    conversation_channel=interaction.channel,
+                    replied_to=getattr(interaction.message, "id", None),
+                    recent=recent,
+                    previews=previews,
+                    entry=REDO_ENTRY,
+                    **self._routed_kw(routed),
+                ),
             )
         finally:
             late_notice.cancel()
+        if result is None:
+            LOGGER.info("Cancelled redo guild=%s user=%s", interaction.guild_id, user_id)
+            return
         if routed is not None:
             self._log_route(routed, result)
             result = replace(result, text=self._routed_text(routed, result))
-        late = interaction_expired(interaction) and interaction.channel is not None
-        if late:
-            await placeholder.retire()
+        late = await placeholder.give_way()
         sent = await self.send_answer(
             interaction.channel if late else interaction.followup,
             question,
@@ -3518,13 +3635,11 @@ class DiscordCodexClient(discord.Client):
         question there."""
         chunks = split_discord_message(format_reply(prompt, result.text, resumed=result.resumed))
         try:
-            sent = await destination.send(
-                chunks[0],
-                files=self._files(result),
-                view=self._answer_view(guild_id, user_id, prompt, result),
-            )
+            view = self._answer_view(guild_id, user_id, prompt, result)
+            sent = await self._post(destination.send, chunks, "files", self._files(result), view)
             for chunk in chunks[1:]:
                 await destination.send(chunk)
+            await self._post_rest(destination.send, result, user_id)
             return sent
         finally:
             remove_dir(result.generated_dir)
@@ -3573,7 +3688,7 @@ class DiscordCodexClient(discord.Client):
             key,
             interaction.user.id,
             show,
-            lambda on_video_slow, on_delta: self._answer(
+            lambda on_note, on_delta: self._answer(
                 prompt,
                 [],
                 interaction.guild_id,
@@ -3607,7 +3722,7 @@ class DiscordCodexClient(discord.Client):
 
     @staticmethod
     def _keep_for_member(path: Path, into: Path) -> Path:
-        """Copy a sandbox-made file out of the per-request scratch dir so it survives cleanup
+        """Copy a file the model made out of the per-request scratch dir so it survives cleanup
         until the answer (and the file) has been sent."""
         into.mkdir(parents=True, exist_ok=True)
         target, counter = into / path.name, 2
@@ -4283,8 +4398,6 @@ class DiscordCodexClient(discord.Client):
         if task is not None and not task.done():
             task.cancel()
             text = "已取消你在這個頻道進行中的請求。"
-        elif self.agents.stop(interaction.user.id):
-            text = "已停止你的 agent 任務。"
         else:
             text = "你在這個頻道沒有進行中的請求。"
         await interaction.response.send_message(text, ephemeral=True)
@@ -4432,11 +4545,8 @@ class DiscordCodexClient(discord.Client):
     @staticmethod
     def _filesize_limit(guild: discord.Guild | None) -> int:
         """The largest file the Bot may post in `guild`; the service fits each image to it."""
-        return (
-            guild.filesize_limit
-            if guild is not None
-            else discord.utils.DEFAULT_FILE_SIZE_LIMIT_BYTES
-        )
+        default = discord.utils.DEFAULT_FILE_SIZE_LIMIT_BYTES
+        return getattr(guild, "filesize_limit", default)
 
     @app_commands.describe(
         prompt="要畫什麼",
@@ -5189,7 +5299,7 @@ class DiscordCodexClient(discord.Client):
             " · ".join(routers) if routers else "OpenRouter／OrcaRouter／地端模型：未設定",
             f"影片理解：{'開' if gemini.available(self.config) else '關'} · 讀連結：開"
             f" · 搜尋：{'／'.join(n for n, _ in search.providers(self.config)) or '關'}"
-            f" · 沙盒：{'開' if sandbox.available(self.config) else '關'}"
+            f" · 虛擬電腦：{'開' if computer.enabled(self.config) else '關'}"
             f" · 資料 API：{'／'.join(self.apis) or '無'}",
         ]
         return "\n".join(
@@ -5633,91 +5743,6 @@ class DiscordCodexClient(discord.Client):
         entry = self._slash_entry(self.wish_command, "request")
         await self._slash_ask(interaction, request, [], "", new=True, wish=True, entry=entry)
 
-    @app_commands.rename(task="任務", file="檔案")
-    @app_commands.describe(
-        task="要完成的事；Bot 會自己寫程式、裝套件、上網、操作瀏覽器，做完把結果和檔案交給你",
-        file="選填：任務要用的檔案，任何格式都可以，8 MB 以內",
-        reset="選填：先清空你的工作區（之前的檔案、套件與筆記都會刪除）",
-    )
-    async def agent_command(
-        self,
-        interaction: discord.Interaction,
-        task: str,
-        file: discord.Attachment | None = None,
-        reset: bool = False,
-    ) -> None:
-        task = task.strip()
-        reason = self._access(
-            interaction.guild_id, interaction.channel, interaction.channel_id
-        ) or self._validate(task, [])
-        if not reason and file is not None and file.size > vmagent.MAX_FILE_BYTES:
-            reason = f"檔案必須小於 {vmagent.MAX_FILE_BYTES // 1_000_000} MB。"
-        if not reason and interaction.user.id in self.agents.running:
-            reason = (
-                "你已經有一個 agent 任務在進行，做完或停止後才能交辦下一個"
-                f"（停止：任務訊息上的按鈕，或 /{self.config.command_prefix}-stop）。"
-            )
-        if reason:
-            await interaction.response.send_message(reason, ephemeral=True)
-            return
-        # Not the interaction's own message: its token closes after 15 minutes, a task may not.
-        view = CancelView(interaction.user.id, timeout=None)
-        job = vmagent.Assignment(
-            interaction.user.id, task, [], reset, self._filesize_limit(interaction.guild)
-        )
-
-        async def announce() -> discord.Message | None:
-            await interaction.response.send_message(
-                format_reply(task, "", has_image=file is not None, effort="agent").strip()
-            )
-            try:
-                if file is not None:
-                    job.uploads.append((PurePath(file.filename).name, await file.read()))
-                return await interaction.channel.send(vmagent.QUEUED, view=view)
-            except (discord.HTTPException, aiohttp.ClientError):
-                LOGGER.exception("Agent task not started channel=%s", interaction.channel_id)
-                await interaction.followup.send(
-                    "任務沒有開始：讀不到檔案，或 Bot 不能在這個頻道發訊息。", ephemeral=True
-                )
-                return None
-
-        # Nothing is awaited since the check above, so two commands at once cannot both start.
-        view.task = self.agents.start(job, announce, view)
-        LOGGER.info("Agent task guild=%s user=%s", interaction.guild_id, interaction.user.id)
-
-    async def _ask_agent_model(
-        self, via: Resolved, text: str, images: Sequence[Path], resume: str
-    ) -> CodexResult:
-        """One model turn of an agent task, in the SerialQueue like every other. The commands
-        it asks for run between two turns, so they hold up nobody."""
-
-        async def turn() -> CodexResult:
-            if via.backend == AGY:
-                agy_module.check_pool(via.model, self.agy_quota)
-                try:
-                    return await run_agy(
-                        text, self.config, via.model, images, resume, raw=True, plain=True
-                    )
-                except AgyUnavailable as error:
-                    agy_module.note_spent(via.model, error, self.agy_quota)
-                    raise
-            return await run_codex(
-                text,
-                self.config,
-                images,
-                via.effort,
-                resume,
-                raw=True,
-                isolated=True,
-                web_search=True,
-            )
-
-        while True:
-            try:
-                return await self.queue.run(turn)
-            except QueueFullError:  # the task has time; do not lose it to a busy minute
-                await asyncio.sleep(5)
-
     async def _slash_ask(
         self,
         interaction: discord.Interaction,
@@ -5764,21 +5789,21 @@ class DiscordCodexClient(discord.Client):
         if routed is not None:
             resume = routed.resume
 
-        placeholder = SlashPlaceholder(interaction)
+        placeholder = SlashPlaceholder(interaction, follow=computer.enabled(self.config))
         late = asyncio.create_task(placeholder.retire_when_late())
         try:
             result = await self._run_tracked(
                 key,
                 interaction.user.id,
                 placeholder.show,
-                lambda on_video_slow, on_delta: self._answer(
+                lambda on_note, on_delta: self._answer(
                     prompt,
                     attachments,
                     interaction.guild_id,
                     interaction.user.id,
                     effort_value,
                     resume,
-                    on_video_slow=on_video_slow,
+                    on_note=on_note,
                     on_delta=on_delta,
                     channel_id=interaction.channel_id,
                     conversation_channel=interaction.channel,
@@ -5821,16 +5846,18 @@ class DiscordCodexClient(discord.Client):
         try:
             if interaction_expired(interaction) and interaction.channel is not None:
                 await placeholder.retire()
-                sent = await interaction.channel.send(chunks[0], files=files, view=view)
+                await placeholder.clear()
+                sent = await self._post(interaction.channel.send, chunks, "files", files, view)
                 send_rest = interaction.channel.send
             else:
-                sent = await interaction.edit_original_response(
-                    content=chunks[0], attachments=files, view=view
+                sent = await self._post(
+                    interaction.edit_original_response, chunks, "attachments", files, view
                 )
                 send_rest = interaction.followup.send
             sent_id = sent.id
             for chunk in chunks[1:]:
                 await send_rest(chunk)
+            await self._post_rest(send_rest, result, interaction.user.id)
         except discord.HTTPException:
             LOGGER.exception(
                 "Delivery failed for /%s guild=%s", self.config.command_prefix, interaction.guild_id
@@ -5946,14 +5973,14 @@ class DiscordCodexClient(discord.Client):
                 key,
                 message.author.id,
                 show,
-                lambda on_video_slow, on_delta: self._answer(
+                lambda on_note, on_delta: self._answer(
                     prompt,
                     attachments,
                     guild_id,
                     message.author.id,
                     resume=resume,
                     previews=previews,
-                    on_video_slow=on_video_slow,
+                    on_note=on_note,
                     on_delta=on_delta,
                     channel_id=message.channel.id,
                     conversation_channel=message.channel,
@@ -5977,12 +6004,14 @@ class DiscordCodexClient(discord.Client):
             files = self._files(result)
             view = self._answer_view(guild_id, message.author.id, prompt, result)
             if placeholder:
-                sent = await placeholder[0].edit(content=chunks[0], attachments=files, view=view)
+                sent = await self._post(placeholder[0].edit, chunks, "attachments", files, view)
             else:
-                sent = await message.reply(chunks[0], files=files, view=view, mention_author=False)
+                reply = functools.partial(message.reply, mention_author=False)
+                sent = await self._post(reply, chunks, "files", files, view)
             sent_id = sent.id
             for chunk in chunks[1:]:
                 await message.channel.send(chunk)
+            await self._post_rest(message.channel.send, result, message.author.id)
         except discord.HTTPException:
             LOGGER.exception("Delivery failed for @mention guild=%s", guild_id)
             try:

@@ -176,9 +176,8 @@ Guild-scoped slash commands normally appear quickly. Run:
 ```
 
 Every slash command is named from `COMMAND_PREFIX` (default `codex`): `/<prefix>`,
-`/<prefix>-status`, `-reset`, `-remember`, `-forget`, `-memory`, `-style`, `-track`, `-wish`, `-wishes`, `-image` (only with `IMAGE_GEN_URL` set),
-`-agent` (only with `AGENT_VM_URL` set). This README uses the
-default; set `COMMAND_PREFIX=my-bot` in `.env` and recreate to rename them all at once.
+`/<prefix>-status`, `-reset`, `-remember`, `-forget`, `-memory`, `-style`, `-track`, `-wish`, `-wishes`, `-image` (only with `IMAGE_GEN_URL` set).
+This README uses the default; set `COMMAND_PREFIX=my-bot` in `.env` and recreate to rename them all at once.
 
 ### Wishlist
 
@@ -564,7 +563,7 @@ lines with `MEMORY_SEARCH_CONTEXT_LINES` of context (up to `MEMORY_SEARCH_MAX_MA
 `<recall scope="…" name="…" offset="1" lines="200"/>` to read one page of a note. Every result is
 fed back into the same thread and bounded like pi's tool output (`MEMORY_READ_MAX_LINES` 2000 /
 `MEMORY_READ_MAX_BYTES` 50 KB per page, with the total line count in the header so the model can
-page on); at most `MEMORY_RECALL_ROUNDS` (10) rounds per request. `<recall name="list"/>` lists
+page on), for as many rounds as bring something new. `<recall name="list"/>` lists
 archived notes. `/codex-memory` lists all stored notes, including archived notes. `/codex-forget` offers
 a searchable name picker after selecting a scope, and deletes only the selected note. Duplicate
 titles require selecting a specific entry. Tracking and reminder IDs are separate: use `/codex-track
@@ -793,27 +792,35 @@ screenshot is split by its section headers; a photo is split by card outlines, a
 `GEMINI_API_KEY` is set and Gemini marks more cards than the outlines found, the Bot scans again
 with Gemini's boxes.
 
-### Agent tasks in a member's own virtual machine (optional, `AGENT_VM_URL`)
+### A computer for the model (optional, `AGENT_VM_URL`)
 
-`/<prefix>-agent` gives a task to a model that works on it by running commands, for as long as it
-takes. Each member has a virtual machine of their own on the Docker host, run by the manager in
-[`agentvm/`](agentvm/README.md) and reached through its own relay (`deploy/orbstack/README.md`).
+Every model that answers has a computer: a Linux virtual machine of the member who asks. The model
+decides by itself when to use it, to calculate, convert files, build a web site or a chart, or work
+in a real browser. The machines run on the Docker host, under the manager in
+[`agentvm/`](agentvm/README.md), and are reached through a relay of their own
+(`deploy/orbstack/README.md`).
 
-- **Loop** (`vmagent.py`): the model answers with `<run>commands</run>`, the Bot runs them in the
-  VM and sends the output back, until an answer holds no tag. `<look>path</look>` shows the model
-  an image of the VM. The commands never run in the Bot's container, and the VM gets no key and no
-  login. A task ends after 200 steps; a single command has no time limit.
-- **Models**: `AGENT_MODELS` in order, by default Codex, then Gemini 4 Neon when Codex cannot
-  answer. The next model gets the whole exchange so far. Each model turn waits in the same queue as
-  the other questions; the time a command runs does not hold a place in it.
-- **Progress**: one message shows the step, when it began, when the command last wrote something,
-  its last lines and a stop button. `/<prefix>-stop` ends the task too when no question of the
-  member is under way.
-- **Tasks**: one per member, two at a time, the others wait in order. A task that a restart of the
-  Bot interrupted is marked as such; the files stay.
-- **Files**: attachments go to `/work/in`. New files in `/work/out` come back with the answer, at
-  most 10 and each up to 8 MB or the server's upload limit. `/work`, its `NOTES.md` and installed
-  packages stay for the member's next task; `reset:True` empties the machine first.
+- **Steps** (`computer.py`): a reply with `<run>commands</run>` or `<look>image</look>` is a step.
+  The Bot carries it out in the VM and sends the result back, until a reply holds no such tag. All
+  backends get the same description of it in the prompt. The commands never run in the Bot's
+  container, and the VM gets no key and no login.
+- **Limits**: none on the time of a command, nor on the number of steps and of lookups (web, pages,
+  APIs, notes, history) in an answer, with or without a VM: long work must not be cut off. The
+  member can stop it with ❌ or the stop command. Five replies in a row that
+  fail, cannot be read or bring back what an earlier step did end the work; a step of 30 seconds or
+  more never counts, so a model may wait for a long job. The output of one reply is cut to its
+  beginning and end, 60,000 characters in all. A model without threads of its own (Grok, the
+  routers) gets the question with every step, and the oldest steps are left out first.
+- **Another model takes over** when the first one cannot go on: it gets the question, the last
+  steps with their results and the last images. The files are in the VM.
+- **Progress**: the placeholder shows the step, when it began, when the command last wrote
+  something, its last lines and the ❌ button. After more than a minute of work the Bot mentions the
+  member when the answer is there. A restart of the Bot marks the answers under way as interrupted.
+- **Turns**: two answers at a time use a VM and one per member; the others wait in order. A model's
+  turn waits in the same queue as every question; a running command holds no place in it.
+- **Files**: attachments of any format up to 50 MB go to `/work/in`. Files that an answer creates or
+  changes in `/work/out` come back with it, each up to 50 MB or the server's upload limit, in further messages when one
+  does not hold them. `/work`, its `NOTES.md` and installed packages stay for the next question.
 
 ### Image generation (optional, `IMAGE_GEN_URL`)
 

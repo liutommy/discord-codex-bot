@@ -33,7 +33,6 @@ BACKUP_MEMBERS = (
     "discord_threads.json",
     "reminders.json",
     "instructions",  # an uploaded persona / default style (instructions.uploaded_path)
-    "agent-tasks.json",  # the progress messages of running agent tasks (vmagent.AgentTasks)
     "harvest_ledger.jsonl",  # which conversations were distilled: without it, all are again
 )
 TRACKING_DB = "tracking.sqlite3"

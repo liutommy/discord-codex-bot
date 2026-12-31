@@ -15,7 +15,7 @@ import aiohttp
 import discord
 import pytest
 
-from discord_codex_bot import embedfix, reminders
+from discord_codex_bot import computer, embedfix, reminders
 from discord_codex_bot.backends import BackendUnavailable, Resolved
 from discord_codex_bot.bot import (
     DiscordCodexClient,
@@ -1053,7 +1053,6 @@ def client(config: Config, tmp_path) -> DiscordCodexClient:
         config,
         codex_home=tmp_path / "codex",
         permanent_memory_dir=tmp_path / "perm",
-        memory_recall_rounds=2,
     )
     return DiscordCodexClient(cfg)
 
@@ -1367,17 +1366,24 @@ async def test_answer_tags_the_members_turn_with_their_id_but_not_recall_rounds(
     assert agy.calls[0][2]["speaker"] == USER
 
 
-async def test_answer_stops_recalling_after_the_configured_rounds(client, backends) -> None:
+async def test_answer_stops_recalling_when_a_model_only_repeats_itself(client, backends) -> None:
     codex, _ = backends
     tag = '<recall scope="permanent" name="list"/>'
     codex.replies = [tag]
     result = await client._answer("q", [], GUILD, USER)
-    # every round spent and still asking: one more turn to answer with what it has, and a
+    # the same request again and again: one more turn to answer with what it has, and a
     # model that still only asks never puts its raw tag in front of the member
-    assert len(codex.calls) == 2 + client.config.memory_recall_rounds
-    assert [c[2]["resume"] for c in codex.calls] == ["", "t1", "t2", "t3"]
+    assert len(codex.calls) == 3 + computer.MAX_BROKEN  # the first one brought something new
+    assert [c[2]["resume"] for c in codex.calls[:4]] == ["", "t1", "t2", "t3"]
     assert codex.calls[-1][0].startswith(bot_module.READS_SPENT)
     assert result.text == bot_module.READS_SPENT_MESSAGE
+
+
+async def test_answer_reads_for_as_many_rounds_as_bring_something_new(client, backends) -> None:
+    codex, _ = backends
+    codex.replies = [f'<search scope="user" query="第{n}項"/>' for n in range(25)] + ["答案"]
+    result = await client._answer("q", [], GUILD, USER)
+    assert result.text == "答案" and len(codex.calls) == 26
 
 
 async def test_answer_stores_and_strips_memory_tags(client, backends) -> None:
@@ -1820,13 +1826,13 @@ async def test_understand_videos_races_the_timer_and_fires_the_interim(client, m
 
     notices = []
 
-    async def on_slow():
-        notices.append(1)
+    async def on_slow(text):
+        notices.append(text)
 
     monkeypatch.setattr(bm, "understand_video", slow_understand)
     block = await client._understand_videos(["https://youtu.be/dQw4w9WgXcQ"], Path("/tmp"), on_slow)
     assert block == '<VIDEO url="https://youtu.be/dQw4w9WgXcQ">\n描述\n</VIDEO>'
-    assert notices == [1]  # the slow clip fired the interim exactly once
+    assert notices == [bot_module.VIDEO_INTERIM]  # the slow clip fired the interim exactly once
 
 
 async def test_a_cancelled_request_stops_its_video_work(client, monkeypatch) -> None:
@@ -1869,8 +1875,8 @@ async def test_understand_videos_stays_silent_when_fast_or_disabled(client, monk
 
     notices = []
 
-    async def on_slow():
-        notices.append(1)
+    async def on_slow(text):
+        notices.append(text)
 
     monkeypatch.setattr(bm.gemini, "available", lambda config: True)
     monkeypatch.setattr(bm, "understand_video", fast_understand)
@@ -2255,9 +2261,7 @@ async def test_every_registered_command_has_a_guide_entry_and_vice_versa(client)
     from discord_codex_bot.help import COMMAND_GUIDE
 
     prefix = client.config.command_prefix
-    config = replace(  # registers -image and -agent
-        client.config, image_gen_url="http://h", agent_vm_url="http://h", agent_vm_secret="s"
-    )
+    config = replace(client.config, image_gen_url="http://h")  # registers -image
     bot = DiscordCodexClient(config)
     try:
         registered = {c.name.removeprefix(prefix) for c in bot.tree.get_commands()}
@@ -2329,17 +2333,6 @@ async def test_stop_command_cancels_only_an_in_flight_request(client) -> None:
     await client.stop_command(interaction)
     await asyncio.sleep(0)
     assert sent[-1] == "已取消你在這個頻道進行中的請求。" and task.cancelled()
-
-    # An agent task is only stopped when no question is under way.
-    agent = asyncio.get_running_loop().create_task(asyncio.sleep(5))
-    client.agents.running[USER] = agent
-    client.active[key] = asyncio.get_running_loop().create_task(asyncio.sleep(5))
-    await client.stop_command(interaction)
-    await asyncio.sleep(0)
-    assert client.active[key].cancelled() and not agent.done()
-    await client.stop_command(interaction)
-    await asyncio.sleep(0)
-    assert sent[-1] == "已停止你的 agent 任務。" and agent.cancelled()
 
 
 async def test_answer_feeds_the_alerter(client, backends, monkeypatch) -> None:
@@ -2515,7 +2508,7 @@ async def test_the_slash_placeholder_is_retired_before_the_interaction_closes(mo
     asked = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
     now = {"t": asked + timedelta(minutes=13, seconds=59)}
     monkeypatch.setattr(bot_module.discord.utils, "utcnow", lambda: now["t"])
-    interaction = NS(created_at=asked, edit_original_response=edit_original_response)
+    interaction = NS(created_at=asked, edit_original_response=edit_original_response, channel=None)
     placeholder = bot_module.SlashPlaceholder(interaction)
     await placeholder.show("思考中", "cancel-view")
     late = asyncio.create_task(placeholder.retire_when_late())
@@ -2527,6 +2520,10 @@ async def test_the_slash_placeholder_is_retired_before_the_interaction_closes(mo
     assert edits[-1][0] == bot_module.LATE_NOTICE, "nothing paints over the notice"
     await placeholder.show(bot_module.CANCELLED, None)
     assert edits[-1] == (bot_module.CANCELLED, None), "a cancellation still gets through"
+
+
+async def _ignore(*args, **kwargs) -> None:
+    pass
 
 
 async def test_a_redo_past_the_interaction_lifetime_is_posted_in_the_channel(
@@ -2544,17 +2541,21 @@ async def test_a_redo_past_the_interaction_lifetime_is_posted_in_the_channel(
             pass
 
     class Followup:
-        async def send(self, text, files=None, view=None):
-            posted.append(("followup", text))
+        async def send(self, content, files=None, view=None):
+            posted.append(("followup", content))
             return NS(id=1)
 
     class Channel:
-        async def send(self, text, files=None, view=None):
-            posted.append(("channel", text))
+        async def send(self, content, files=None, view=None):
+            posted.append(("channel", content))
             return NS(id=2)
 
     async def edit_original_response(content=None, view=None):
-        posted.append(("placeholder", content))
+        if content != bot_module.THINKING:
+            posted.append(("placeholder", content))
+
+    async def delete_original_response():
+        posted.append(("deleted", None))
 
     clicked = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
     interaction = NS(
@@ -2566,15 +2567,16 @@ async def test_a_redo_past_the_interaction_lifetime_is_posted_in_the_channel(
         followup=Followup(),
         created_at=clicked,
         edit_original_response=edit_original_response,
+        delete_original_response=delete_original_response,
     )
     monkeypatch.setattr(bot_module.discord.utils, "utcnow", lambda: clicked + timedelta(minutes=5))
     await client.handle_answer_button(interaction, "redo", USER)
     monkeypatch.setattr(bot_module.discord.utils, "utcnow", lambda: clicked + timedelta(minutes=16))
     await client.handle_answer_button(interaction, "redo", USER)
     # Past the lifetime the deferred "thinking" response is retired before the channel post.
-    assert [where for where, _ in posted] == ["followup", "placeholder", "channel"]
-    assert posted[1][1] == bot_module.LATE_NOTICE
-    assert posted[2][1].startswith("**問**"), "the 🔁 / 👍 buttons still find the question"
+    assert [where for where, _ in posted] == ["deleted", "followup", "placeholder", "channel"]
+    assert posted[2][1] == bot_module.LATE_NOTICE
+    assert posted[3][1].startswith("**問**"), "the 🔁 / 👍 buttons still find the question"
 
 
 async def test_handle_answer_button_remember_and_redo(client, backends, monkeypatch) -> None:
@@ -2593,8 +2595,8 @@ async def test_handle_answer_button_remember_and_redo(client, backends, monkeypa
             self.deferred = True
 
     class Followup:
-        async def send(self, text, files=None, view=None):
-            sent.append(("followup", text, type(view).__name__ if view else None))
+        async def send(self, content, files=None, view=None):
+            sent.append(("followup", content, type(view).__name__ if view else None))
             return NS(id=9999)
 
     message = NS(content="**問**：\n> 今天吃什麼\n\n吃咖哩", reference=None, id=4242)
@@ -2605,6 +2607,8 @@ async def test_handle_answer_button_remember_and_redo(client, backends, monkeypa
         channel=None,
         response=Response(),
         followup=Followup(),
+        edit_original_response=_ignore,
+        delete_original_response=_ignore,
     )
     await client.handle_answer_button(interaction, "remember", USER)
     assert sent[-1][0] == "msg" and sent[-1][1].startswith("已記進你的個人記憶：")
@@ -2849,6 +2853,32 @@ async def test_x_searches_in_one_answer_stop_at_the_answer_budget(client, monkey
     assert result.text == "答案" and asked == ["q0", "q1", "q2"]
     assert calls[1].count("已達 3 次上限") == 2  # q3 and q4 told why, not silently dropped
     assert "沿用當時的結果" in calls[2]  # a repeat of a served query still costs nothing
+
+
+async def test_refused_x_searches_come_to_an_end(client, backends, monkeypatch) -> None:
+    """Each refusal names another query; none of them is anything new."""
+    from discord_codex_bot import bot as bot_module
+    from discord_codex_bot import xsearch as xsearch_module
+
+    client.config = replace(client.config, xsearch_url="http://x.test")
+    monkeypatch.setattr(xsearch_module, "MAX_SEARCHES_PER_ANSWER", 2)
+
+    async def found(self, query, guild_id, user_id):
+        return f'<RESULT kind="xsearch" query="{query}">\n{query}\n</RESULT>'
+
+    monkeypatch.setattr(type(client), "_x_search", found)
+    turns = []
+
+    async def model(text, config, **kw):
+        turns.append(text)
+        done = len(turns) > 40
+        return CodexResult(
+            "停不下來" if done else f'<xsearch query="q{len(turns)}"/>', (), None, "t1", False
+        )
+
+    monkeypatch.setattr(bot_module, "run_codex", model)
+    result = await client._answer("q", [], GUILD, USER)
+    assert result.text == bot_module.READS_SPENT_MESSAGE and len(turns) < 12
 
 
 async def test_x_search_without_a_sidecar_is_answered_with_the_reason(client, monkeypatch) -> None:
@@ -3140,7 +3170,6 @@ async def test_unserved_reads_go_back_as_results_not_to_the_member(
     client, backends, monkeypatch
 ) -> None:
     codex, _ = backends
-    client.config = replace(client.config, sandbox_url="")
     broken = '<search query="天氣"/>'
     codex.replies = [
         f'{broken}\n<run lang="python">print(1)</run>',
@@ -3157,30 +3186,16 @@ async def test_unserved_reads_go_back_as_results_not_to_the_member(
     result = await client._answer("q", [], GUILD, USER)
     assert result.text == "答案"
     second = codex.calls[1][0]
-    assert f"{broken}: not in the documented form" in second and "no sandbox here" in second
+    assert f"{broken}: not in the documented form" in second and "no computer here" in second
     assert queries == ["q0", "q1", "q2"] and "only the first" not in codex.calls[2][0]
 
 
-async def test_read_requests_past_a_limit_or_written_as_a_body_are_answered(
-    client, backends, monkeypatch
-) -> None:
-    from discord_codex_bot import sandbox as sandbox_module
-
+async def test_a_read_request_written_as_a_body_is_answered(client, backends) -> None:
     codex, _ = backends
-    client.config = replace(client.config, sandbox_url="http://sandbox")
-    ran = []
-
-    async def fake_run(lang, code, config, out_dir):
-        ran.append(code)
-        return sandbox_module.RunResult(0, False, "ok", "", [], [])
-
-    monkeypatch.setattr(sandbox_module, "run_code", fake_run)
-    runs = "\n".join(f'<run lang="python">print({i})</run>' for i in range(3))
-    codex.replies = [runs, "<web>天氣</web>", "答案"]
+    codex.replies = ["<web>天氣</web>", "答案"]
     result = await client._answer("q", [], GUILD, USER)
-    assert result.text == "答案" and len(ran) == 2
-    assert "<run>: only the first 2" in codex.calls[1][0]
-    assert "<web>天氣</web>: not in the documented form" in codex.calls[2][0]
+    assert result.text == "答案"
+    assert "<web>天氣</web>: not in the documented form" in codex.calls[1][0]
 
 
 @pytest.mark.usefixtures("reminder_clock")
@@ -3224,12 +3239,10 @@ async def test_an_unknown_cancel_id_is_told_not_retried(client, tmp_path) -> Non
 
 async def test_a_cut_off_read_request_is_answered_not_posted(client, backends) -> None:
     codex, _ = backends
-    client.config = replace(client.config, sandbox_url="http://sandbox")
-    codex.replies = ['<run lang="python">print(1)', '<search query="x"', "答案"]
+    codex.replies = ['<search query="x"', "答案"]
     result = await client._answer("q", [], GUILD, USER)
     assert result.text == "答案"
-    assert '<run lang="python">print(1): not in the documented form' in codex.calls[1][0]
-    assert '<search query="x": not in the documented form' in codex.calls[2][0]
+    assert '<search query="x": not in the documented form' in codex.calls[1][0]
 
 
 async def test_a_dropped_tracking_tag_is_said_and_sent_back(client, tmp_path) -> None:
@@ -3357,42 +3370,6 @@ async def test_fire_reminder_splits_a_long_list_of_people(client, monkeypatch) -
         )
 
 
-async def test_recall_loop_runs_sandbox_snippets_and_delivers_files(
-    client, backends, monkeypatch, tmp_path
-) -> None:
-    from discord_codex_bot import sandbox as sandbox_module
-    from discord_codex_bot.bot import request_only
-
-    assert request_only('<run lang="python">print(1)</run>')
-    client.config = replace(client.config, attachment_dir=tmp_path)
-    replies = iter(
-        [
-            CodexResult('<run lang="python">\nprint(6*7)\n</run>', (), None, "t1", False),
-            CodexResult("答案是 42", (), None, "t1", True),
-        ]
-    )
-    prompts = []
-
-    async def fake_codex(text, config, **kw):
-        prompts.append((text, kw.get("images")))
-        return next(replies)
-
-    async def fake_run(lang, code, config, out_dir):
-        out_dir.mkdir(parents=True, exist_ok=True)
-        chart = out_dir / "chart.png"
-        chart.write_bytes(b"png")
-        return sandbox_module.RunResult(0, False, "42\n", "", [chart], [])
-
-    monkeypatch.setattr(bot_module, "run_codex", fake_codex)
-    monkeypatch.setattr(sandbox_module, "run_code", fake_run)
-    result = await client._answer("算 6*7 並畫圖", [], GUILD, USER)
-    assert result.text == "答案是 42"
-    assert '<RESULT kind="run" lang="python" status="exit 0">\n42' in prompts[1][0]
-    assert [p.name for p in prompts[1][1]] == ["chart.png"]  # the model sees the picture
-    assert [p.name for p in result.images] == ["chart.png"] and result.generated_dir is not None
-    assert result.images[0].exists()  # survives _answer's cleanup for the caller to send
-
-
 async def test_recall_loop_calls_registered_apis_and_help_lists_them(
     client, backends, monkeypatch
 ) -> None:
@@ -3477,7 +3454,7 @@ async def test_redo_puts_back_the_message_the_question_pointed_at(
             pass
 
     class Followup:
-        async def send(self, text, files=None, view=None):
+        async def send(self, content, files=None, view=None):
             return NS(id=9999)
 
     video = "https://www.youtube.com/watch?v=r28Uo9uWGSo"
@@ -3519,6 +3496,8 @@ async def test_redo_puts_back_the_message_the_question_pointed_at(
         channel=None,
         response=Response(),
         followup=Followup(),
+        edit_original_response=_ignore,
+        delete_original_response=_ignore,
     )
     await client.handle_answer_button(interaction, "redo", USER)
     prompt = backends[0].calls[-1][0]
@@ -4743,7 +4722,7 @@ async def test_the_bot_reads_a_failed_page_as_unread(client, monkeypatch) -> Non
 
 
 def test_files_with_the_same_name_from_one_request_are_all_kept(tmp_path) -> None:
-    """Two sandbox runs in one request that both write out.png used to leave only the last."""
+    """Two files of one answer with the same name used to leave only the last."""
     from discord_codex_bot.bot import DiscordCodexClient
 
     into = tmp_path / "deliver"
@@ -4755,49 +4734,6 @@ def test_files_with_the_same_name_from_one_request_are_all_kept(tmp_path) -> Non
         kept.append(DiscordCodexClient._keep_for_member(made, into))
     assert [p.read_bytes() for p in kept] == [b"first", b"second", b"third"]
     assert [p.name for p in kept] == ["out.png", "out-2.png", "out-3.png"]
-
-
-async def test_request_directories_are_released_on_every_path(
-    client, monkeypatch, tmp_path
-) -> None:
-    """The sweep skips directories a request still uses, so a request must release every one it
-    made: one left behind would stay until the process restarts."""
-    from discord_codex_bot import attachments, sandbox
-
-    monkeypatch.setattr(bot_module.sandbox, "available", lambda config: True)
-
-    async def run_code(lang, code, config, out_dir):
-        out_dir.mkdir(parents=True, exist_ok=True)
-        made = out_dir / "out.png"
-        made.write_bytes(b"png")
-        return sandbox.RunResult(0, False, "", "", [made])
-
-    monkeypatch.setattr(bot_module.sandbox, "run_code", run_code)
-    generated = tmp_path / "generated"
-    generated.mkdir()
-    replies = iter(
-        [
-            CodexResult('<run lang="python">x</run>', thread_id="t1"),
-            CodexResult("答案", generated_dir=generated, thread_id="t1"),
-        ]
-    )
-
-    async def codex(prompt, config, **kw):
-        return next(replies)
-
-    monkeypatch.setattr(bot_module, "run_codex", codex)
-    attachments.LIVE.clear()
-    result = await client._answer("畫圖", [], GUILD, USER)
-    assert result.generated_dir == generated and attachments.LIVE == set()
-
-    async def broken(prompt, config, **kw):
-        if "<RESULT" in prompt:
-            raise RuntimeError("down")
-        return CodexResult('<run lang="python">x</run>', thread_id="t2")
-
-    monkeypatch.setattr(bot_module, "run_codex", broken)
-    await client._answer("畫圖", [], GUILD, USER)  # the request fails after a delivery
-    assert attachments.LIVE == set()
 
 
 async def test_a_failed_download_leaves_no_directory(config, tmp_path) -> None:

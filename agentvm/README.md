@@ -68,7 +68,7 @@ member, 1 to 20 digits, and is required in each call.
 | `state` | | `absent`, `stopped`, `starting`, `running` or `stopping` |
 
 `output` holds the first and the last 32 KB of what a job wrote. Relative paths start at `/work`. A
-file may have 8 MB.
+file may have 50 MB.
 
 | Error | Meaning |
 |---|---|

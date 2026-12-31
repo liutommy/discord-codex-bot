@@ -15,7 +15,7 @@ from pathlib import Path
 
 import aiohttp
 
-from . import imagegen
+from . import computer, imagegen
 from .codex import BackendError, CodexResult, _prompt, output_style
 from .config import Config, local_params
 
@@ -334,9 +334,20 @@ def message_text(content) -> str:
     )
 
 
-def trim_history(messages: list[dict], budget: int) -> list[dict]:
+def trim_history(messages: list[dict], budget: int, working: bool = False) -> list[dict]:
     """The newest whole messages that fit in `budget` characters (the model's context is what
-    it is; the Bot bounds what it re-sends every turn)."""
+    it is; the Bot bounds what it re-sends every turn). `working`: the model is between two steps
+    of an answer, so the question of it stays, on top of the budget, whatever came after it."""
+    if working:
+        at = question_at(messages)
+        if at is not None:
+            before, question, steps = messages[:at], messages[at], messages[at + 1 :]
+            kept = trim_history(steps, budget)
+            if len(kept) < len(steps):
+                text = message_text(question.get("content")) + STEPS_LEFT_OUT
+                return [{**question, "content": text}, *kept]
+            room = budget - sum(len(message_text(m.get("content"))) for m in steps)
+            return [*(trim_history(before, room) if room > 0 else []), question, *steps]
     kept: list[dict] = []
     size = 0
     for message in reversed(messages):
@@ -345,6 +356,17 @@ def trim_history(messages: list[dict], budget: int) -> list[dict]:
             break
         kept.append(message)
     return list(reversed(kept))
+
+
+# In a stored user message: results that the Bot gave back during an answer, not a question.
+STEP = "step"
+STEPS_LEFT_OUT = "\n\n(The first steps of your work on this are left out here.)"
+
+
+def question_at(messages: list[dict]) -> int | None:
+    """Where the question of the answer under way is in a stored conversation."""
+    asked = (n for n, m in enumerate(messages) if m.get("role") == "user" and not m.get(STEP))
+    return max(asked, default=None)
 
 
 def _system_prompt(config: Config, plain: bool) -> str:
@@ -405,10 +427,12 @@ async def run_router(
             speaker,
             history=history,
             image_gen=imagegen.prompt_note(config),
+            computer=computer.prompt_note(config),
             entry=entry,
             recent=recent,
         )
     )
+    step = raw  # `raw` is the reply below
     history = load_transcript(config, resume) if resume else []
     resumed = bool(history)
     thread_id = resume if resumed else router.thread_prefix + uuid.uuid4().hex[:16]
@@ -420,7 +444,10 @@ async def run_router(
         parts[0]["text"] += "\n\n（成員附了圖片，但這個模型看不到圖片。）"
     system = _system_prompt(config, plain)
     messages = [{"role": "system", "content": system}] if system else []
-    messages += trim_history(history, config.openrouter_history_chars)
+    messages += [
+        {"role": m["role"], "content": m["content"]}
+        for m in trim_history(history, config.openrouter_history_chars, working=raw)
+    ]
     messages.append({"role": "user", "content": parts if len(parts) > 1 else parts[0]["text"]})
     body: dict = {
         **(router.params(config) if router.params is not None else {}),
@@ -493,7 +520,7 @@ async def run_router(
         model,
         history
         + [
-            {"role": "user", "content": stored_user},
+            {"role": "user", "content": stored_user, **({STEP: True} if step else {})},
             {"role": "assistant", "content": text.strip()},
         ],
     )

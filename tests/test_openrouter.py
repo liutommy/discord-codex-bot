@@ -152,6 +152,22 @@ def test_trim_history_keeps_newest_whole_messages_within_budget() -> None:
     assert trim_history([], 10) == []
 
 
+def test_between_two_steps_the_question_stays_whatever_came_after_it() -> None:
+    def turn(text, answer, **step):
+        return [{"role": "user", "content": text, **step}, {"role": "assistant", "content": answer}]
+
+    chat = turn("早安", "早")
+    asked = turn("the question", "<run>1</run>")
+    steps = [m for n in range(5) for m in turn(f"{n}" * 50, "<run>x</run>", step=True)]
+    whole = [*chat, *asked, *steps]
+    kept = trim_history(whole, 130, working=True)
+    assert kept[0]["content"].startswith("the question") and "left out" in kept[0]["content"]
+    assert kept[1:] == steps[-4:]
+    assert trim_history(whole, 10_000, working=True) == whole
+    assert trim_history(whole, 322, working=True) == whole[2:]  # the talk before it goes first
+    assert whole[2]["content"] == "the question"  # the stored conversation is not changed
+
+
 async def test_run_openrouter_builds_persona_images_effort_and_keeps_the_transcript(
     monkeypatch, cfg: Config, tmp_path: Path
 ) -> None:

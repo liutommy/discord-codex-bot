@@ -516,6 +516,19 @@ async def test_an_earlier_conversation_keeps_its_newest_part(sidecar, config, tm
     assert sent.count("頁") == 60_000 and sent.count("檔") == 80_000
 
 
+async def test_the_question_survives_long_steps(sidecar, config, tmp_path) -> None:
+    """A long output used to push the question and the description of the tags out of the prompt."""
+    cfg = _cfg(config, sidecar, tmp_path)
+    result = await grok.run_grok("原本的問題", cfg, "grok-4.7")
+    for n in range(5):
+        result = await grok.run_grok(
+            f"第{n}步" + "x" * 58_000, cfg, "grok-4.7", resume=result.thread_id, raw=True
+        )
+    sent = _sent(sidecar)
+    assert "原本的問題" in sent and "第4步" in sent and "第3步" in sent and "第0步" not in sent
+    assert "left out" in sent and len(sent) <= LIMIT
+
+
 async def test_a_prompt_that_cannot_fit_goes_down_the_chain(sidecar, config, tmp_path) -> None:
     cfg = _cfg(config, sidecar, tmp_path)
     with pytest.raises(grok.GrokUnavailable):

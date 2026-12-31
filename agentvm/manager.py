@@ -52,7 +52,7 @@ DEFAULTS = {
     "answer_s": 30,  # for an answer to a request that needs no time by itself
     "wait_s": 3,  # how long a request waits for the one before it in the same workspace
     "release_s": 5,  # how long a killed VM may keep its disk open
-    "max_file": 8_000_000,
+    "max_file": 50_000_000,
     "min_free_gb": 25,
     "max_pressure": 1,
 }

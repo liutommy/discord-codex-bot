@@ -129,7 +129,6 @@ def client(config, tmp_path, monkeypatch) -> DiscordCodexClient:
         backup_dir=tmp_path / "backups",
         permanent_memory_dir=tmp_path / "perm",
         attachment_dir=tmp_path / "attachments",
-        memory_recall_rounds=2,
     )
     instructions.compose_workspaces(cfg)
     bot = DiscordCodexClient(cfg)
