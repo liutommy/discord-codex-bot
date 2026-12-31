@@ -36,6 +36,7 @@ Mac side.
 | `mac/dcb-image-relay.config.example` | Settings for the image service's relay instance, installed as `~/.config/dcb-llm-relay/image.config`. |
 | `mac/com.example.dcb-image-relay.plist` | launchd template for the image service's relay instance (`dcb-llm-relay.py` with that config as its argument). |
 | `mac/com.example.local-llm.plist` | launchd template for the LLM server (`mlx_lm.server` on `127.0.0.1`). |
+| `mac/agentvm-deny.sh`, `mac/com.example.agentvm-deny.plist` | launchd every 2 minutes: copies the router's WAN address that `dcb-firewall` found into the `deny_file` of the members' virtual machines. |
 
 The checkout also needs a host-local `compose.override.yaml` (gitignored) that sets
 `restart: "no"` on `bot`, `searxng`, `sandbox` and `xsearch`; `dcb-up` refuses to start the stack
@@ -390,12 +391,16 @@ deploy. After installing a new relay script, `launchctl kickstart -k` this insta
 ### Members' virtual machines
 
 Build the image and the network program and write the configuration as `agentvm/README.md`
-describes, with `port` set to `<AGENT_VM_PORT>`. Put the router's WAN address into `deny_file`: the
-virtual machines reach the internet, and the router may answer on that address from inside. Then
-start the manager:
+describes, with `port` set to `<AGENT_VM_PORT>` and `deny_file` to `~/agentvm/deny.txt` as an
+absolute path. That file holds the router's WAN address: the virtual machines reach the internet, and
+the router may answer on that address from inside. `agentvm-deny.sh` copies the address from the
+machine every 2 minutes, because it changes. Start it, and the manager once the file exists:
 
 ```sh
-install -m 755 agentvm/manager.py ~/agentvm/bin/manager.py
+install -m 755 agentvm/manager.py deploy/orbstack/mac/agentvm-deny.sh ~/agentvm/bin/
+sed -e "s#__HOME__#$HOME#g" -e "s#com\.example#com.$USER#g" \
+    deploy/orbstack/mac/com.example.agentvm-deny.plist > ~/Library/LaunchAgents/com.$USER.agentvm-deny.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.$USER.agentvm-deny.plist
 sed -e "s#__HOME__#$HOME#g" -e "s#com\.example#com.$USER#g" \
     deploy/orbstack/mac/com.example.agentvm.plist > ~/Library/LaunchAgents/com.$USER.agentvm.plist
 launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.$USER.agentvm.plist
