@@ -938,6 +938,7 @@ class DiscordCodexClient(discord.Client):
             config.thread_ttl_minutes * 60,
         )
         self.talks = Talks(config.codex_home / "talks", instructions_version(config))
+        self._adopting = asyncio.Lock()
         limits = MemoryLimits(
             config.memory_index_max_lines,
             config.memory_index_max_bytes,
@@ -2076,7 +2077,7 @@ class DiscordCodexClient(discord.Client):
             [a.filename for a in attachments],
         )
         thread = ""  # of `target`, for this answer
-        told: list[Turn] = []  # the turns that `thread` was given as text
+        told: list[Turn] = []  # the turns that `thread` was given as text, answer and all
         question: dict = {}  # what every thread gets with the question
         work: list[str] = []  # the steps of this answer so far, whole, oldest first
         work_images: list[Path] = []  # and the images they came with
@@ -2157,7 +2158,8 @@ class DiscordCodexClient(discord.Client):
             work on this one so far."""
             nonlocal thread, told
             thread = talk.thread(self._value(target), persona_off, self.talks.version)
-            told = talk.unseen(thread, record)
+            missed = talk.unseen(thread, record)
+            told = [t for t in missed if t.answer is not None]  # now, not when this one is done
             done = computer.newest(work, REPLAYED_CHARS)
             if len(done) < len(work):
                 done.insert(0, f"(The first {len(work) - len(done)} steps are left out here.)")
@@ -2167,7 +2169,7 @@ class DiscordCodexClient(discord.Client):
                 len(talk.turns),
                 target.model,
                 "resumed" if thread else "new",
-                len(told),
+                len(missed),
                 len(work),
             )
             return await run_on(
@@ -2176,7 +2178,7 @@ class DiscordCodexClient(discord.Client):
                 **question,
                 images=[*images, *work_images[-REPLAYED_IMAGES:]],
                 resume=thread,
-                history=talks.history(told, self.config.grok_history_chars),
+                history=talks.history(missed, self.config.grok_history_chars),
                 work="\n\n".join(done),
             )
 
@@ -2229,10 +2231,13 @@ class DiscordCodexClient(discord.Client):
                     elif isinstance(unavailable, grok.GrokRefused):
                         await self._grok_refused(unavailable)
 
-        def did(said: str, got: str) -> None:
+        def did(said: str, got: str, begun: talks.Step | None = None) -> None:
             """A step of the answer is done: it counts from now on, whatever happens next."""
             work.append(talks.step_text(said, got))
-            record.add(said, got)
+            if begun is None:
+                record.add(said, got)
+            else:
+                begun.gets(got)
             save(talk)
 
         images: list[Path] = []
@@ -2438,9 +2443,19 @@ class DiscordCodexClient(discord.Client):
                         vm.give(path.name, functools.partial(asyncio.to_thread, path.read_bytes))
                         for path in extra
                     ]
+                begun: talks.Step | None = None
                 if step:
+                    # Written down before it runs and after each command: work that is cancelled,
+                    # or cut off by a restart, is neither lost nor done twice.
+                    begun = record.add(result.text, "")
+
+                    def so_far(got: str, begun: talks.Step = begun, before=tuple(blocks)) -> None:
+                        begun.gets(defang("\n\n".join((*before, got, computer.UNFINISHED))))
+                        save(talk)
+
+                    so_far("")
                     began = time.monotonic()
-                    served_step, block, shots = await vm.carry_out(result.text)
+                    served_step, block, shots = await vm.carry_out(result.text, so_far)
                     waited = time.monotonic() - began >= computer.WAIT_SECONDS
                     served |= served_step
                     blocks.append(block)
@@ -2453,7 +2468,7 @@ class DiscordCodexClient(discord.Client):
                 rounds.add(this)
                 unread_rounds = 0 if news else unread_rounds + 1
                 recalled = defang(recalled)  # results are not the member: no USER_MESSAGE in them
-                did(result.text, recalled)
+                did(result.text, recalled, begun)
                 result = await turn(recalled + (computer.GO_ON if step else ANSWER_NOW), extra)
             else:
                 if request_only(result.text) or computer.asked(result.text):
@@ -3218,10 +3233,15 @@ class DiscordCodexClient(discord.Client):
         if entry is None:
             return self.talks.new()
         talk = self.talks.open(str(entry.get("talk") or ""))
-        if talk is None:
-            talk = await asyncio.to_thread(self.talks.adopt, self.config, entry)
-            self.talks.save(talk)  # before anything points to it
-            self.threads.adopted(str(entry.get("thread_id") or ""), talk.id)
+        if talk is not None:
+            return talk
+        async with self._adopting:  # two requests at once would each make a record of it
+            entry = self.threads.find(key, replied_to) or entry
+            talk = self.talks.open(str(entry.get("talk") or ""))
+            if talk is None:
+                talk = await asyncio.to_thread(self.talks.adopt, self.config, entry)
+                self.talks.save(talk)  # before anything points to it
+                self.threads.adopted(str(entry.get("thread_id") or ""), talk.id)
         return talk
 
     def _is_wish(self, talk: Talk) -> bool:

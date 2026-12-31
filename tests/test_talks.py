@@ -277,6 +277,50 @@ async def test_a_conversation_from_before_the_record(client, models, monkeypatch
     assert "<search/>" not in shown
 
 
+async def test_two_requests_at_once_adopt_an_old_conversation_once(client, monkeypatch) -> None:
+    client.threads._by_key[KEY] = {"thread_id": "codex-old", "at": time.time(), "model": CODEX}
+    client.threads._by_message["10"] = {"thread_id": "codex-old", "key": KEY}
+
+    def slowly(config, thread):
+        time.sleep(0.05)
+        return [Said("user", "養了貓", USER), Said("assistant", "真好")]
+
+    monkeypatch.setattr(talks, "transcript_turns", slowly)
+    first, second = await asyncio.gather(client._talk(KEY), client._talk(KEY, 10))
+    assert first is second and [turn.asked for turn in first.turns] == ["養了貓"]
+
+
+async def test_an_answer_that_was_not_done_yet_is_told_later(client, models) -> None:
+    """A question to the other model overtakes the first one, whose answer then comes first."""
+    going, asked = asyncio.Event(), asyncio.Event()
+    codex, agy = models["codex"], models["agy"]
+
+    async def slow_codex(*args, **kw):
+        await going.wait()
+        return await codex(*args, **kw)
+
+    async def slower_agy(*args, **kw):
+        asked.set()
+        await first
+        return await agy(*args, **kw)
+
+    codex.replies = ["答一"]
+    bot_module.run_codex, bot_module.run_agy = slow_codex, slower_agy  # `models` restores them
+    client.queue.run = lambda operation: operation()
+    choose(client, CODEX)
+    first = asyncio.create_task(say(client, "第一題"))
+    await asyncio.sleep(0)
+    choose(client, AGY)
+    second = asyncio.create_task(say(client, "第二題"))
+    await asyncio.wait_for(asked.wait(), 5)
+    going.set()
+    await asyncio.wait_for(asyncio.gather(first, second), 5)
+    assert "still being answered" in agy.shown[0] and "答一" not in agy.shown[0]
+    bot_module.run_agy = agy
+    await say(client, "第三題")
+    assert agy.resumed[-1] and "答一" in agy.shown[-1]
+
+
 async def test_two_answers_at_once_share_one_record(client, models) -> None:
     choose(client, CODEX)
     await say(client, "一")
@@ -333,9 +377,9 @@ def test_a_record_stays_small(tmp_path) -> None:
 def test_a_turn_still_being_answered_is_not_held() -> None:
     first, second = Turn("一", 5), Turn("二", 6)
     talk = Talk("t", turns=[first, second])
-    told = talk.unseen("", second)
-    assert told == [first] and "still being answered" in history(told, 1_000)
-    talk.finish(second, "答二", CODEX, Thread("c1", False, "v"), told)
+    assert talk.unseen("", second) == [first]
+    assert "still being answered" in history([first], 1_000)
+    talk.finish(second, "答二", CODEX, Thread("c1", False, "v"), [])
     first.answer = "答一"
     assert talk.unseen("c1", talk.turns[1]) == [first]  # told again, with its answer
 

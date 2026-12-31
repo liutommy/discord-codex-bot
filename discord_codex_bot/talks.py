@@ -44,6 +44,9 @@ class Step:
     said: str  # the model's request; "" for what came with the question
     got: str
 
+    def gets(self, got: str, chars: int = STEP_CHARS) -> None:
+        self.got = middle_out(got, chars)
+
 
 @dataclass
 class Turn:
@@ -57,9 +60,11 @@ class Turn:
     sent: list[str] = field(default_factory=list)  # names of the files the member got
     held: list[str] = field(default_factory=list)  # the threads that have seen this turn whole
 
-    def add(self, said: str, got: str, chars: int = STEP_CHARS) -> None:
-        self.steps.append(Step(middle_out(said, STEP_CHARS), middle_out(got, chars)))
+    def add(self, said: str, got: str, chars: int = STEP_CHARS) -> Step:
+        step = Step(middle_out(said, STEP_CHARS), middle_out(got, chars))
+        self.steps.append(step)
         self.trim(MAX_STEPS)
+        return step
 
     def trim(self, steps: int) -> None:
         extra = len(self.steps) - steps
@@ -99,13 +104,13 @@ class Talk:
     def finish(
         self, turn: Turn, answer: str, model: str, thread: Thread, told: Sequence[Turn]
     ) -> None:
-        """`turn` was answered in `thread`, which was given the turns in `told`."""
+        """`turn` was answered in `thread`, which was given the turns in `told` whole."""
         turn.answer = answer
         if not thread.id:
             return
         self.threads[model] = thread
         for seen in (*told, turn):
-            if seen.answer is not None and thread.id not in seen.held:
+            if thread.id not in seen.held:
                 seen.held.append(thread.id)
 
 
