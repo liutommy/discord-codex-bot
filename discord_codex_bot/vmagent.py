@@ -245,7 +245,8 @@ class Status:
         line = f"開始 <t:{self.began:.0f}:R>　這一步 <t:{self.step_began:.0f}:R>"
         if self.heard:
             line += f"　最後輸出 <t:{self.heard:.0f}:R>"
-        head = f"🛠️ **第 {self.step} 步**　{self.doing}" if self.doing else "🤔 **思考下一步**"
+        number = f"**第 {self.step} 步**　" if self.step else ""
+        head = f"🛠️ {number}{self.doing}" if self.doing else "🤔 **思考下一步**"
         return f"{head}\n{line}" + (f"\n```\n{self.output}\n```" if self.output else "")
 
     def summary(self, head: str) -> str:
