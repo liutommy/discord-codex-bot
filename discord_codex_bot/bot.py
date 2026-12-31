@@ -1119,13 +1119,14 @@ class DiscordCodexClient(discord.Client):
                 callback=self.linkclean_command,
             )
         )
-        self.tree.add_command(
-            app_commands.Command(
-                name=f"{prefix}-image",
-                description="生成圖片：描述要畫什麼，可選模型、比例、張數",
-                callback=self.image_command,
+        if self.images.enabled:  # the help and the model's HELP follow the registered commands
+            self.tree.add_command(
+                app_commands.Command(
+                    name=f"{prefix}-image",
+                    description="生成圖片：描述要畫什麼，可選模型、比例、張數",
+                    callback=self.image_command,
+                )
             )
-        )
         self.tree.add_command(
             app_commands.Command(
                 name=f"{prefix}-embedfix",
