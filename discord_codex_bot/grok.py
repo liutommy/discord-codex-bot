@@ -27,7 +27,7 @@ from pathlib import Path
 import aiohttp
 
 from . import computer, imagegen
-from .backends import BackendUnavailable
+from .backends import BackendUnavailable, ThreadLost
 from .codex import CodexResult, _prompt, output_style
 from .config import Config
 from .memory import atomic_write
@@ -51,10 +51,12 @@ ROLES_CHARS = 5_000  # room for what render_history writes around each message
 CUT_TAIL = "\n…（超過長度上限，以下省略）"
 CUT_HEAD = "（超過長度上限，較早的部分省略）…\n"
 # What `_fit` cuts, in this order, until the prompt fits: the replayed transcript (oldest turn
-# first), then EARLIER_CONVERSATION (oldest text first), LINKS, FILES and MEMORY (from the end).
+# first), then EARLIER_CONVERSATION (oldest text first), LINKS, FILES and MEMORY (from the end),
+# and last the work already done for this message (oldest text first).
 # The member's own message and the quoted one are never cut; a prompt still too long after all
 # of that is GrokUnavailable, so the next backend in the chain answers it.
-CUT_ORDER = ("history", "links", "files", "memory")
+CUT_ORDER = ("history", "links", "files", "memory", "work")
+NEWEST_LAST = ("history", "work")  # cut from the start: the newest part matters most
 
 
 class GrokUnavailable(BackendUnavailable):
@@ -235,6 +237,7 @@ async def run_grok(
     history: str = "",
     entry: str = "",
     recent: str = "",
+    work: str = "",
 ) -> CodexResult:
     """One turn on Grok with the same contract as run_codex."""
     encoded = await asyncio.to_thread(_encode_images, images) if images else []
@@ -257,18 +260,20 @@ async def run_grok(
             computer=computer.prompt_note(config),
             entry=entry,
             recent=recent,
+            work=parts["work"],
         )
 
     earlier = load_transcript(config, resume) if resume else []
-    resumed = bool(earlier)
-    thread_id = resume if resumed else THREAD_PREFIX + uuid.uuid4().hex[:16]
+    if resume and not earlier:
+        raise ThreadLost(f"no transcript of {resume}")
+    thread_id = resume or THREAD_PREFIX + uuid.uuid4().hex[:16]
     # Between two steps of an answer the work so far gets all the room there is.
     budget = config.grok_history_chars
     if raw and (at := question_at(earlier)) is not None:
         question = message_text(earlier[at].get("content"))
         budget = MAX_PROMPT_CHARS - ROLES_CHARS - len(question) - len(user_prompt)
     kept = trim_history(earlier, budget, working=raw)
-    parts = {"history": history, "links": links, "files": files, "memory": memory}
+    parts = {"history": history, "links": links, "files": files, "memory": memory, "work": work}
     if raw:  # the caller's prompt as is: nothing of it is a part to cut
         parts = dict.fromkeys(parts, "")
     full, prompt = _fit(compose, parts, kept)
@@ -286,7 +291,7 @@ async def run_grok(
         raise GrokUnavailable("Grok returned no text")
     stored = prompt + (f"\n\n[附圖 {len(images)} 張]" if images else "")
     _save_transcript_to(config, thread_id, model, earlier, stored, text, step=raw)
-    return CodexResult(text, (), None, thread_id, resumed)
+    return CodexResult(text, (), None, thread_id, bool(resume))
 
 
 def _whole(kept: Sequence[dict], prompt: str) -> str:
@@ -309,13 +314,13 @@ def _fit(compose, parts: dict[str, str], kept: list[dict]) -> tuple[str, str]:
         cut[:] = ["transcript"]
     for name in CUT_ORDER:
         value = parts[name]  # every cut is taken from the whole value: one mark, never two
-        mark = CUT_HEAD if name == "history" else CUT_TAIL
+        mark = CUT_HEAD if name in NEWEST_LAST else CUT_TAIL
         room = len(value) - len(mark)
         while len(whole) > MAX_PROMPT_CHARS and parts[name]:
             room -= len(whole) - MAX_PROMPT_CHARS
             if room <= 0:
                 parts[name] = ""
-            elif name == "history":  # the newest part of a conversation matters most
+            elif name in NEWEST_LAST:
                 parts[name] = mark + value[-room:]
             else:
                 parts[name] = value[:room] + mark

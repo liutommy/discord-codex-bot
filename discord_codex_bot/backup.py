@@ -1,6 +1,7 @@
 """Backups and exports of what the Bot keeps for people. Daily, the Bot's own state (member and
-server memories, router and Grok transcripts, thread map, reminders, uploaded persona and style,
-the harvest ledger, and the tracking, emoji, link-cleaning and wishlist databases) is tarred into
+server memories, conversations, router and Grok transcripts, thread map, reminders, uploaded
+persona and style, the harvest ledger, and the tracking, emoji, link-cleaning and wishlist
+databases) is tarred into
 BACKUP_DIR — a bind-mounted host directory — and old archives are pruned; a member can also
 export their own memories with /<prefix>-export. Codex's own files (sessions, auth.json) are not
 ours to copy."""
@@ -31,6 +32,7 @@ BACKUP_MEMBERS = (
     "memory",
     "openrouter",
     "discord_threads.json",
+    "talks",  # the conversations themselves (talks.py)
     "reminders.json",
     "instructions",  # an uploaded persona / default style (instructions.uploaded_path)
     "harvest_ledger.jsonl",  # which conversations were distilled: without it, all are again

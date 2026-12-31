@@ -410,13 +410,11 @@ async def run_once(config: Config, force: bool = False) -> str:
     """Operator entry point: `python -m discord_codex_bot.digest [--force]` inside the container.
     Without --force the same quota gate as the weekly run applies. Personal notes only: without
     a Discord connection no channel's visibility can be checked, so no server notes."""
-    from .bot import instructions_version
     from .memory import MemoryLimits
 
     threads = ThreadStore(
         config.codex_home / "discord_threads.json",
         config.thread_ttl_minutes * 60,
-        instructions_version(config),
     )
     store = MemoryStore(
         config.codex_home / "memory",

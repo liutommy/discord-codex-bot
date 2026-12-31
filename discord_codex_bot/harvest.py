@@ -77,7 +77,10 @@ def rollout_path(config: Config, thread_id: str):
 
 def _agy_turns(config: Config, thread_id: str) -> list[Turn]:
     brain = config.agy_home / ".gemini/antigravity-cli/brain" / thread_id
-    path = brain / ".system_generated/logs/transcript.jsonl"
+    logs = brain / ".system_generated/logs"
+    path = logs / "transcript_full.jsonl"
+    if not path.is_file():
+        path = logs / "transcript.jsonl"  # the same, with long texts cut at about 4 KB
     if not path.is_file():
         return []
     turns: list[Turn] = []
@@ -452,13 +455,11 @@ async def _harvest_one(threads, store, config, key, thread_id, runner) -> str:
 async def run_once(config: Config, force: bool = False) -> str:
     """Operator entry point: `python -m discord_codex_bot.harvest [--force]` inside the container.
     Harvests every pending thread now; --force ignores the 5h-quota gate."""
-    from .bot import instructions_version
     from .memory import MemoryLimits
 
     threads = ThreadStore(
         config.codex_home / "discord_threads.json",
         config.thread_ttl_minutes * 60,
-        instructions_version(config),
     )
     store = MemoryStore(
         config.codex_home / "memory",

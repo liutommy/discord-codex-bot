@@ -60,6 +60,11 @@ class BackendUnavailable(RuntimeError):
     broken configuration) must not be of this kind: falling back would hide them."""
 
 
+class ThreadLost(RuntimeError):
+    """The thread to resume is not there any more, or cannot be gone on with. The backend itself
+    may be well: the caller asks again in a new thread, with the conversation as text."""
+
+
 @dataclass(frozen=True, slots=True)
 class ModelChoice:
     value: str  # "<backend>:<family>", what the slash command stores
