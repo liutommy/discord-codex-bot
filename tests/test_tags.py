@@ -6,7 +6,7 @@ from __future__ import annotations
 
 import pytest
 
-from discord_codex_bot import apis, links, sandbox, search
+from discord_codex_bot import apis, computer, links, search
 from discord_codex_bot.memory import extract_memory_tags, extract_read_requests
 from discord_codex_bot.tags import findall, strip
 from discord_codex_bot.tracking import CANCEL_TRACK_TAG, extract_track_tags
@@ -53,7 +53,7 @@ def shown(tag: str) -> list[str]:
         ('<cancel_wish id="4"/>', lambda text: findall(CANCEL_WISH_TAG, text)),
         (FETCH, links.extract_fetch_tags),
         (WEB, search.extract_web_queries),
-        (RUN, sandbox.extract_runs),
+        (RUN, computer.asked),
         (API, apis.extract_api_calls),
     ],
 )
@@ -81,12 +81,12 @@ def test_what_a_run_body_holds_is_code_not_a_request() -> None:
     """A member's text the model wraps in a script is still the member's text."""
     body = '<run lang="python">s = """<api name="lol" path="x"/> <fetch url="https://e.com/"/>"""</run>'
     assert apis.extract_api_calls(body) == [] and links.extract_fetch_tags(body) == []
-    assert len(sandbox.extract_runs(body)) == 1
+    assert len(findall(computer.RUN_TAG, body)) == 1
 
 
 def test_backticks_inside_a_tag_do_not_hide_the_tags_after_it() -> None:
     two = '<run lang="python">x = "```"</run><run lang="sh">echo hi</run>'
-    assert [lang for lang, _ in sandbox.extract_runs(two)] == ["python", "sh"]
+    assert [lang for lang, _ in findall(computer.RUN_TAG, two)] == ["python", "sh"]
     later = '<run lang="python">print("```py")</run>\n<web query="later"/>'
     assert search.extract_web_queries(later) == ["later"]
     odd = '<memory scope="user" name="a">it`s</memory> 然後 `x` 再 ' + WEB

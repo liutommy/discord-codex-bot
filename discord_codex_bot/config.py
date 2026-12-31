@@ -471,7 +471,6 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         # this a rebuild erases the evidence of any incident. Empty LOG_DIR = stderr only.
         log_dir=Path(values["LOG_DIR"]) if values.get("LOG_DIR", "").strip() else None,
         log_keep_days=_positive_int(values, "LOG_KEEP_DAYS", 14),
-        # Sandbox sidecar for <run> snippets; empty SANDBOX_URL = the tool is not offered.
         # X lookup sidecar (xsearch/): Grok Build on the operator's Grok subscription, reading X
         # through xAI's server-side X search. Empty = off (X links use fxtwitter alone, and X
         # accounts cannot be tracked).

@@ -139,7 +139,7 @@ def _interaction():
         edits.append(content)
         return types.SimpleNamespace(id=999)
 
-    async def send(text, **kw):
+    async def send(content, **kw):
         pass
 
     return types.SimpleNamespace(
@@ -215,8 +215,8 @@ def test_mention_entries_follow_what_the_message_replies_to() -> None:
 def _mention(content: str, reference=None):
     sent: list[str] = []
 
-    async def reply(text, **kw):
-        sent.append(text)
+    async def reply(content, **kw):
+        sent.append(content)
         return types.SimpleNamespace(id=4242)
 
     class Typing:
@@ -229,7 +229,9 @@ def _mention(content: str, reference=None):
     async def fetch_message(message_id):
         return reference.resolved
 
-    channel = types.SimpleNamespace(id=ALLOWED, typing=Typing, fetch_message=fetch_message)
+    channel = types.SimpleNamespace(
+        id=ALLOWED, typing=Typing, fetch_message=fetch_message, send=None
+    )
     return types.SimpleNamespace(
         id=77,
         content=content,
@@ -281,7 +283,7 @@ async def test_the_redo_button_says_it_is_a_redo(client, answered) -> None:
     async def defer(thinking=False):
         pass
 
-    async def send(text, **kw):
+    async def send(content, **kw):
         return types.SimpleNamespace(id=9999)
 
     interaction = types.SimpleNamespace(

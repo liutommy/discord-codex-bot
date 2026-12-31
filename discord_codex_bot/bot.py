@@ -9,6 +9,7 @@ import json
 import logging
 import logging.handlers
 import re
+import signal
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
@@ -240,6 +241,8 @@ QUEUE_FULL_MESSAGE = "目前排隊已滿，請稍後再試。"
 # take longer (LOCAL_LLM_TIMEOUT_SECONDS), so past this an answer is posted in the channel.
 INTERACTION_LIFETIME = timedelta(minutes=14)
 QUEUE_RETRY_SECONDS = 5.0
+SHUT_DOWN_SECONDS = 12.0  # within stop_grace_period in compose.yaml
+INTERRUPTED = "⚠️ Bot 重新啟動，這次回答中斷了，請再問一次。"
 NOT_SENT = "（Discord 不收這些檔案，它們還在虛擬電腦的 /work/out：{names}）"
 
 
@@ -259,8 +262,9 @@ class SlashPlaceholder:
     INTERACTION_LIFETIME it is replaced once by LATE_NOTICE, the cancel button kept, and painted
     no more: the token closes soon after, and the answer then goes to the channel."""
 
-    def __init__(self, interaction) -> None:
-        self.interaction = interaction
+    def __init__(self, interaction, follow: bool = False) -> None:
+        # `follow`: past that, progress goes on in a message in the channel, for work in the VM.
+        self.interaction, self.follow = interaction, follow
         self.retired = False
         self.view = None
         self.moved = None  # the message in the channel that takes over from the interaction's
@@ -270,7 +274,7 @@ class SlashPlaceholder:
             with contextlib.suppress(discord.HTTPException):
                 if self.moved is not None:
                     await self.moved.edit(content=text, view=view)
-                elif view is not None and self.interaction.channel is not None:
+                elif self.follow and view is not None and self.interaction.channel is not None:
                     self.moved = await self.interaction.channel.send(text, view=view)
             if view is not None:  # a cancellation (no view) still gets through
                 return
@@ -562,15 +566,16 @@ BROKEN_READ = re.compile(
 )
 # A model that only sends tags nobody can read, or the same ones again, is asked once more.
 READS_SPENT = (
-    '<RESULT kind="error">\nYour last tags could not be read or were all the same; no more will be read.'
-    " Answer with what you have.\n</RESULT>"
+    '<RESULT kind="error">\nYour last requests failed, could not be read or were all the same; no'
+    " more will be carried out. Answer with what you have.\n</RESULT>"
 )
 READS_SPENT_MESSAGE = "（⚠️ 沒有整理出答案；請換個問法再問一次。）"
 TAKEN_OVER = (
     "Another model began this answer and could not go on. YOUR_STEP is what it did and RESULT what"
     " it got back. Its files are in the VM. Go on from there and do not repeat a finished step."
 )
-REPLAYED_IMAGES = 10  # of what an answer has seen so far, for a model that takes it over
+# Of what an answer has read so far, for a model that takes it over: the last images and results.
+REPLAYED_IMAGES, REPLAYED_CHARS = 4, 100_000
 PING_AFTER_SECONDS = 60.0  # of work: by then the member may have stopped watching
 
 
@@ -1000,6 +1005,7 @@ class DiscordCodexClient(discord.Client):
             config.x_tracking_interval_minutes,
         )
         self.computers = computer.Computers()
+        self.closing = False
         # Operator commands (python -m discord_codex_bot.admin) run here, in this process, so
         # they go through the same in-memory stores and checks as members' own commands.
         self.admin = AdminServer(self, admin_root(config))
@@ -1148,6 +1154,7 @@ class DiscordCodexClient(discord.Client):
         )
 
     async def setup_hook(self) -> None:
+        asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, self._on_sigterm)
         # Scratch files of writes killed mid-way (atomic_write only cleans up after its errors).
         try:
             if removed := await asyncio.to_thread(self.memory.sweep_scratch):
@@ -1197,6 +1204,21 @@ class DiscordCodexClient(discord.Client):
                 LOGGER.exception("Command sync failed for guild %d; is the bot invited?", guild_id)
                 continue
             LOGGER.info("Registered %d commands for guild %d", len(commands), guild_id)
+
+    def _on_sigterm(self) -> None:
+        if not self.closing:
+            self.closing = True
+            self._shutdown = asyncio.create_task(self._shut_down())
+
+    async def _shut_down(self) -> None:
+        """SIGTERM, as a deployment sends it: says so on every answer under way, whose message
+        would otherwise show progress for good, and stops the commands in the VMs."""
+        for task in list(self.active.values()):
+            task.cancel()
+        until = time.monotonic() + SHUT_DOWN_SECONDS
+        while self.active and time.monotonic() < until:  # noqa: ASYNC110
+            await asyncio.sleep(0.1)
+        await self.close()
 
     async def close(self) -> None:
         self.admin.stop()
@@ -2163,7 +2185,9 @@ class DiscordCodexClient(discord.Client):
                         # asked; the spare holds none of it. Ask it the whole question again,
                         # with every result read so far.
                         text, asked = first
-                        done = [TAKEN_OVER, *results] if vm.used else results
+                        done = computer.newest(results, REPLAYED_CHARS)
+                        if vm.used:
+                            done.insert(0, TAKEN_OVER)
                         kw = {
                             **asked,
                             "on_delta": kw["on_delta"],
@@ -3381,7 +3405,7 @@ class DiscordCodexClient(discord.Client):
         try:
             return await task
         except asyncio.CancelledError:
-            await show(CANCELLED, None)
+            await show(INTERRUPTED if self.closing else CANCELLED, None)
             return None
         finally:
             view.stop()
@@ -5732,7 +5756,7 @@ class DiscordCodexClient(discord.Client):
         if routed is not None:
             resume = routed.resume
 
-        placeholder = SlashPlaceholder(interaction)
+        placeholder = SlashPlaceholder(interaction, follow=computer.enabled(self.config))
         late = asyncio.create_task(placeholder.retire_when_late())
         try:
             result = await self._run_tracked(

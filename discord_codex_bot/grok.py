@@ -31,7 +31,7 @@ from .backends import BackendUnavailable
 from .codex import CodexResult, _prompt, output_style
 from .config import Config
 from .memory import atomic_write
-from .openrouter import _system_prompt, message_text, trim_history
+from .openrouter import STEP, _system_prompt, message_text, question_at, trim_history
 
 LOGGER = logging.getLogger(__name__)
 THREAD_PREFIX = "gk-"
@@ -47,6 +47,7 @@ MAX_IMAGES_BYTES = 16 * 1024 * 1024
 # request is a 400. A member's message, four 20k files, three 20k pages and the replayed
 # conversation can add up to more, so run_grok cuts (`_fit`) before sending.
 MAX_PROMPT_CHARS = 200_000
+ROLES_CHARS = 5_000  # room for what render_history writes around each message
 CUT_TAIL = "\n…（超過長度上限，以下省略）"
 CUT_HEAD = "（超過長度上限，較早的部分省略）…\n"
 # What `_fit` cuts, in this order, until the prompt fits: the replayed transcript (oldest turn
@@ -261,7 +262,12 @@ async def run_grok(
     earlier = load_transcript(config, resume) if resume else []
     resumed = bool(earlier)
     thread_id = resume if resumed else THREAD_PREFIX + uuid.uuid4().hex[:16]
-    kept = trim_history(earlier, config.grok_history_chars)
+    # Between two steps of an answer the work so far gets all the room there is.
+    budget = config.grok_history_chars
+    if raw and (at := question_at(earlier)) is not None:
+        question = message_text(earlier[at].get("content"))
+        budget = MAX_PROMPT_CHARS - ROLES_CHARS - len(question) - len(user_prompt)
+    kept = trim_history(earlier, budget, working=raw)
     parts = {"history": history, "links": links, "files": files, "memory": memory}
     if raw:  # the caller's prompt as is: nothing of it is a part to cut
         parts = dict.fromkeys(parts, "")
@@ -279,7 +285,7 @@ async def run_grok(
     if not text:
         raise GrokUnavailable("Grok returned no text")
     stored = prompt + (f"\n\n[附圖 {len(images)} 張]" if images else "")
-    _save_transcript_to(config, thread_id, model, earlier, stored, text)
+    _save_transcript_to(config, thread_id, model, earlier, stored, text, step=raw)
     return CodexResult(text, (), None, thread_id, resumed)
 
 
@@ -342,10 +348,16 @@ def _encode_images(images: Sequence[Path]) -> list[str]:
 
 
 def _save_transcript_to(
-    config: Config, thread_id: str, model: str, history: list[dict], prompt: str, text: str
+    config: Config,
+    thread_id: str,
+    model: str,
+    history: list[dict],
+    prompt: str,
+    text: str,
+    step: bool = False,
 ) -> None:
     messages = history + [
-        {"role": "user", "content": prompt},
+        {"role": "user", "content": prompt, **({STEP: True} if step else {})},
         {"role": "assistant", "content": text},
     ]
     payload = {"model": model, "at": time.time(), "messages": messages}

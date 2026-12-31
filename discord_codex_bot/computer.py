@@ -15,6 +15,7 @@ import itertools
 import logging
 import re
 import secrets
+import shlex
 import time
 from collections import defaultdict
 from collections.abc import Awaitable, Callable, Sequence
@@ -42,7 +43,19 @@ CALL_SECONDS = 90  # a call may have to boot the VM first
 CALL_TRIES = 10
 CALL_PAUSE_SECONDS = 3.0
 SHOW_LINES, SHOW_CHARS = 8, 900
-IMAGE_MAGIC = ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF8", ".gif"))
+MAX_RESULT_CHARS = 60_000  # of output for one reply: a model without threads reads it all again
+# What every model takes: Grok reads PNG and JPEG only, 8 images and 16 MB in one prompt.
+IMAGE_MAGIC = ((b"\x89PNG", ".png"), (b"\xff\xd8\xff", ".jpg"))
+MAX_LOOKS = 4
+MAX_IMAGE_BYTES = 3_000_000
+AS_JPEG = """\
+python3 - {path} /tmp/look.jpg <<'END'
+import sys
+from PIL import Image
+image = Image.open(sys.argv[1])
+image.thumbnail((2000, 2000))
+image.convert("RGB").save(sys.argv[2], quality=88)
+END"""
 TERMINAL_CODES = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|.)")
 
 QUEUED = "⏳ 前面還有工作在用虛擬電腦，輪到時會自動開始。"
@@ -66,11 +79,12 @@ screenshot: do it in the VM.
 - A step: one line in the member's language that says what you do now, then <run>commands</run>.
   Write the commands verbatim with real newlines; nothing in the tag is escaped. Several <run> in
   one reply run in order. You get the exit code and the output, stdout and stderr together, of a
-  long output the first and the last 32 KB. There is no limit on the number of steps or on the time
-  that a command runs.
+  long output only the beginning and the end. There is no limit on the number of steps or on the
+  time that a command runs.
 - To see an image in the VM: <look>shots/page.png</look> (png, jpeg, gif or webp). It may follow a
   <run> in the same reply. Look at what you have made before you hand it over.
-- The answer to the member is a reply without these tags. It ends the work, so check first.
+- The answer to the member is a reply without these tags. It ends the work, so check first. Tags
+  that do something else for the member, such as memory and reminders, count in that reply only.
 - The files that you leave directly in /work/out go to the member with the answer, each up to 50 MB
   or the limit of the Discord server. Pack a folder, such as a web site, into a zip file, and keep
   scratch files elsewhere. /work/in holds the files of this conversation.
@@ -261,14 +275,33 @@ async def paint(show: Callable[[str], Awaitable[None]], status: Status) -> None:
 
 
 # ---- the computer during one answer --------------------------------------------------------------
-def result_block(seen: dict) -> str:
+def middle_out(text: str, chars: int) -> str:
+    """The start and the end of `text`, when it is longer than `chars`."""
+    if len(text) <= chars:
+        return text
+    cut = f"\n… ({len(text) - chars} characters left out; write long output to a file) …\n"
+    return text[: chars // 2] + cut + text[-(chars // 2) :]
+
+
+def newest(blocks: Sequence[str], chars: int) -> list[str]:
+    """The last of `blocks` that fit in `chars`, at least one."""
+    kept: list[str] = []
+    for block in reversed(blocks):
+        chars -= len(block)
+        if chars < 0 and kept:
+            break
+        kept.append(block)
+    return kept[::-1]
+
+
+def result_block(seen: dict, chars: int = MAX_RESULT_CHARS) -> str:
     if seen["state"] == "lost":
         return (
             f'<RESULT kind="run" status="lost">\nThe VM ended before the command did, or never got'
             f" it ({seen.get('why')}). The files in /work are there, the processes are gone. Check"
             " what the command did before you run it again.\n</RESULT>"
         )
-    output = seen["output"].strip("\n") or "(no output)"
+    output = middle_out(seen["output"].strip("\n"), chars) or "(no output)"
     return (
         f'<RESULT kind="run" exit="{seen["exit"]}" seconds="{seen["run_s"]}">\n{output}\n</RESULT>'
     )
@@ -327,8 +360,8 @@ class Computer:
         return f"/work/in/{chosen}"
 
     async def carry_out(self, answer: str) -> tuple[bool, str, list[Path]]:
-        """The steps in a reply, in order: whether there was one, the results for the model, and
-        the images it asked for."""
+        """The steps in a reply, in order: whether they were carried out, the results for the
+        model, and the images it asked for."""
         steps = sorted(
             (m for tag in (RUN_TAG, LOOK_TAG) for m in tags.live(tag, answer)),
             key=lambda m: m.start(),
@@ -339,6 +372,7 @@ class Computer:
         self.status.step += 1
         blocks: list[str] = []
         images: list[Path] = []
+        served = True
         try:
             if not self.ready:
                 blocks.append(await self._start())
@@ -356,13 +390,21 @@ class Computer:
                     await self.vm.put(f"in/{name}", data)
                 self.gifts.pop(0)
             self.status.next(headline(answer, steps[0][steps[0].lastindex]))
+            room = MAX_RESULT_CHARS // len(steps)
+            looks = 0
             for step in steps:
-                if step.re is LOOK_TAG:
+                if step.re is not LOOK_TAG:
+                    seen = await self.vm.run(script(*step.groups()), self.status.watch)
+                    block = result_block(seen, room)
+                elif looks == MAX_LOOKS:
+                    block = (
+                        f'<RESULT kind="look">{step[1]}: not attached, at most {MAX_LOOKS} images'
+                        " in one reply; ask for it in the next</RESULT>"
+                    )
+                else:
+                    looks += 1
                     image, block = await self._look(step[1])
                     images += [image] if image else []
-                else:
-                    seen = await self.vm.run(script(*step.groups()), self.status.watch)
-                    block = result_block(seen)
                 blocks.append(block)
         except VMError as error:
             LOGGER.warning("VM failed member=%s: %s", self.vm.member, error)
@@ -371,8 +413,9 @@ class Computer:
                 f" {REASONS.get(str(error), '')} Tell the member what is done and what is"
                 " not.\n</RESULT>"
             )
+            served = False
         self.status.next()
-        return True, "\n\n".join(blocks), images
+        return served, "\n\n".join(blocks), images
 
     async def _start(self) -> str:
         """Waits for a place and boots; returns what is in the VM."""
@@ -402,13 +445,14 @@ class Computer:
         """An image of the VM as a file for the model, and what to tell the model about it."""
         try:
             data = await self.vm.get(path)
+            suffix = next((s for magic, s in IMAGE_MAGIC if data.startswith(magic)), "")
+            if not suffix or len(data) > MAX_IMAGE_BYTES:
+                made = await self.vm.run(AS_JPEG.format(path=shlex.quote(path)), lambda seen: None)
+                if made["state"] == "lost" or made["exit"] != 0:
+                    return None, f'<RESULT kind="look">{path}: not an image</RESULT>'
+                data, suffix = await self.vm.get("/tmp/look.jpg"), ".jpg"
         except VMError as error:
             return None, f'<RESULT kind="look">{path}: not readable ({error})</RESULT>'
-        suffix = next((s for magic, s in IMAGE_MAGIC if data.startswith(magic)), "")
-        if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
-            suffix = ".webp"
-        if not suffix:
-            return None, f'<RESULT kind="look">{path}: not a png, jpeg, gif or webp image</RESULT>'
         target = self.into / f"look-{secrets.token_hex(4)}{suffix}"
         await asyncio.to_thread(target.write_bytes, data)
         return target, f'<RESULT kind="look">{path}: attached as {target.name}</RESULT>'
