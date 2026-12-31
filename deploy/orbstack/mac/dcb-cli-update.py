@@ -64,7 +64,8 @@ docker rm -f dcb-cli-check >/dev/null 2>&1 || true
 timeout -k 10 900 docker run --rm --name dcb-cli-check --volumes-from "$id" \
     --network "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")" \
     --read-only --tmpfs "/tmp:rw,nosuid,$3,uid=1000,gid=1000" --memory "$4" \
-    --init --pids-limit 384 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint sh "$2" -c "$5" 2>&1
+    --init --pids-limit 384 --cap-drop ALL --security-opt no-new-privileges:true \
+    --entrypoint sh "$2" -c "$5" 2>&1
 """
 LOGIN_LEFT = r"""
 id=$(docker ps -q --filter label=com.docker.compose.service=xsearch)
