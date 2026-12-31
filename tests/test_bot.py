@@ -2855,6 +2855,32 @@ async def test_x_searches_in_one_answer_stop_at_the_answer_budget(client, monkey
     assert "沿用當時的結果" in calls[2]  # a repeat of a served query still costs nothing
 
 
+async def test_refused_x_searches_come_to_an_end(client, backends, monkeypatch) -> None:
+    """Each refusal names another query; none of them is anything new."""
+    from discord_codex_bot import bot as bot_module
+    from discord_codex_bot import xsearch as xsearch_module
+
+    client.config = replace(client.config, xsearch_url="http://x.test")
+    monkeypatch.setattr(xsearch_module, "MAX_SEARCHES_PER_ANSWER", 2)
+
+    async def found(self, query, guild_id, user_id):
+        return f'<RESULT kind="xsearch" query="{query}">\n{query}\n</RESULT>'
+
+    monkeypatch.setattr(type(client), "_x_search", found)
+    turns = []
+
+    async def model(text, config, **kw):
+        turns.append(text)
+        done = len(turns) > 40
+        return CodexResult(
+            "停不下來" if done else f'<xsearch query="q{len(turns)}"/>', (), None, "t1", False
+        )
+
+    monkeypatch.setattr(bot_module, "run_codex", model)
+    result = await client._answer("q", [], GUILD, USER)
+    assert result.text == bot_module.READS_SPENT_MESSAGE and len(turns) < 12
+
+
 async def test_x_search_without_a_sidecar_is_answered_with_the_reason(client, monkeypatch) -> None:
     from dataclasses import replace
 

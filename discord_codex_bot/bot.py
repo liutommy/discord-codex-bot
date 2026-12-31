@@ -2322,13 +2322,12 @@ class DiscordCodexClient(discord.Client):
                     wanted
                     or urls
                     or queries
-                    or x_queries
                     or scans
                     or api_calls
                     or earlier_turns
                     or history_reads
                 )
-                if not (served or unserved or step):
+                if not (served or x_queries or unserved or step):
                     break
                 blocks = [
                     f'<RESULT kind="{kind}" scope="{scope}" target="{target}">\n'
@@ -2356,6 +2355,7 @@ class DiscordCodexClient(discord.Client):
                             "這個查詢沒有執行；用已有的結果回答）\n</RESULT>"
                         )
                         continue
+                    served = True  # not for a refused one: that must come to an end
                     if block is None:
                         block = x_seen[query] = await self._x_search(query, guild_id, user_id)
                     else:

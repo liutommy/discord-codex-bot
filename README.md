@@ -804,7 +804,9 @@ in a real browser. The machines run on the Docker host, under the manager in
   The Bot carries it out in the VM and sends the result back, until a reply holds no such tag. All
   backends get the same description of it in the prompt. The commands never run in the Bot's
   container, and the VM gets no key and no login.
-- **Limits**: none on the number of steps or the time of a command. Five replies in a row that
+- **Limits**: none on the time of a command, nor on the number of steps and of lookups (web, pages,
+  APIs, notes, history) in an answer, with or without a VM: long work must not be cut off. The
+  member can stop it with ❌ or the stop command. Five replies in a row that
   fail, cannot be read or bring back what an earlier step did end the work; a step of 30 seconds or
   more never counts, so a model may wait for a long job. The output of one reply is cut to its
   beginning and end, 60,000 characters in all. A model without threads of its own (Grok, the
