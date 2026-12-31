@@ -236,15 +236,20 @@ async def test_pick_swaps_a_facebook_post_but_not_the_login_wall():
     assert await pick("https://www.facebook.com/share/p/DEAD/", fetch) is None
 
 
+PHOTO, VIDEO = {"type": "image"}, {"type": "video"}
+
+
 def _x_fetch(media: object, sensitive: bool = False, pages: dict[str, str] | None = None):
     """A fetch for one X post: the vxtwitter API answers with `media` as media_extended (an
-    int is that many items), the proxy pages from `pages` (default: vxtwitter has a card)."""
+    int is that many items, one of them a video), the proxy pages from `pages` (default:
+    vxtwitter has a card)."""
     import json
 
     pages = {"https://vxtwitter.com/": MEDIA} if pages is None else pages
     body: dict[str, object] = {"possibly_sensitive": sensitive}
     if media is not None:
-        body["media_extended"] = [{"type": "image"}] * media if isinstance(media, int) else media
+        mixed = isinstance(media, int)
+        body["media_extended"] = [VIDEO, *[PHOTO] * (media - 1)] if mixed else media
 
     async def fetch(url: str, headers: dict[str, str]) -> str | None:
         if url.startswith("https://api.vxtwitter.com/"):
@@ -274,6 +279,20 @@ async def test_videos_and_gifs_count_toward_the_pages():
     mixed = [{"type": "video"}] * 4 + [{"type": "image"}] * 7 + [{"type": "gif"}]
     p1, p2 = _pages("u", 1, 2)
     assert await pick("https://x.com/u/status/1", _x_fetch(mixed)) == Fix(p1, False, (p2,))
+
+
+async def test_a_post_of_photos_alone_is_never_paged():
+    """vxtwitter puts all its photos in one card, so /p1 and /p2 showed the same."""
+    for count in (11, 20, 30):
+        fetch = _x_fetch([PHOTO] * count)
+        assert await pick("https://x.com/u/status/1", fetch) == Fix(
+            "https://vxtwitter.com/u/status/1", spoiler=False
+        )
+        assert await embedfix.fill("https://fixvx.com/u/status/1", fetch) is None
+    p1, p2 = _pages("u", 1, 2)
+    for other in (VIDEO, {"type": "gif"}):  # one is enough, wherever it stands
+        fetch = _x_fetch([*[PHOTO] * 10, other])
+        assert await pick("https://x.com/u/status/1", fetch) == Fix(p1, False, (p2,))
 
 
 async def test_an_unknown_media_count_keeps_the_single_link():
