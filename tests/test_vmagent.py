@@ -321,7 +321,7 @@ async def test_stop_ends_the_vm_and_says_so(manager, config) -> None:
     await running
     assert manager.calls[-1][:2] == ("5", "stop")
     assert message.edits[-1][0].startswith("⛔ 已停止") and message.edits[-1][1] is None
-    assert not tasks.running and json.loads(tasks.path.read_text()) == {}
+    assert not tasks.running and json.loads(tasks.path.read_text()) == NOTHING_LEFT
 
 
 async def test_a_task_stopped_before_its_first_line_leaves_the_member_free(manager, config) -> None:
@@ -398,19 +398,23 @@ async def test_a_vm_that_cannot_start_is_explained(manager, config, monkeypatch)
     assert message.edits[-1][0] == f"❌ {vmagent.REASONS['host_low']}" and not channel.sent
 
 
+LEFT = json.dumps({"messages": {"5": [77, 88]}, "vms": ["5"]})
+NOTHING_LEFT = {"messages": {}, "vms": []}
+
+
 async def test_tasks_of_the_last_process_are_marked_as_interrupted(manager, config) -> None:
-    (config.codex_home / "agent-tasks.json").write_text(json.dumps({"5": [77, 88]}))
+    (config.codex_home / "agent-tasks.json").write_text(LEFT)
     tasks = vmagent.AgentTasks(config, Model())
     message = Message(None)
     channel = SimpleNamespace(get_partial_message=lambda id: message)
     await tasks.after_restart(SimpleNamespace(get_channel=lambda id: channel))
     assert message.edits == [(vmagent.INTERRUPTED, None)]
     assert manager.calls == [("5", "stop", {})]
-    assert json.loads(tasks.path.read_text()) == {}
+    assert json.loads(tasks.path.read_text()) == NOTHING_LEFT
 
 
 async def test_recovery_does_not_end_the_vm_of_a_new_task(manager, config, monkeypatch) -> None:
-    (config.codex_home / "agent-tasks.json").write_text(json.dumps({"5": [77, 88]}))
+    (config.codex_home / "agent-tasks.json").write_text(LEFT)
     tasks = vmagent.AgentTasks(config, Model("ok"))
     may_edit = asyncio.Event()
 
@@ -440,7 +444,7 @@ async def test_recovery_does_not_end_the_vm_of_a_new_task(manager, config, monke
 async def test_a_vm_that_did_not_stop_after_a_restart_is_tried_again(
     manager, config, monkeypatch
 ) -> None:
-    (config.codex_home / "agent-tasks.json").write_text(json.dumps({"5": [77, 88]}))
+    (config.codex_home / "agent-tasks.json").write_text(LEFT)
     tasks = vmagent.AgentTasks(config, Model("ok", "ok"))
     post, down = manager.post, [True]
 
@@ -452,7 +456,7 @@ async def test_a_vm_that_did_not_stop_after_a_restart_is_tried_again(
     monkeypatch.setattr(vmagent.VM, "_post", relay)
     channel = SimpleNamespace(get_partial_message=lambda id: Message(None))
     await tasks.after_restart(SimpleNamespace(get_channel=lambda id: channel))
-    assert json.loads(tasks.path.read_text() or "{}") == {"5": [77, 88]}
+    assert json.loads(tasks.path.read_text()) == {"messages": {}, "vms": ["5"]}
 
     async def run(member):
         message = Message(Channel())
@@ -467,6 +471,41 @@ async def test_a_vm_that_did_not_stop_after_a_restart_is_tried_again(
     assert (await run(5)).startswith("❌") and not manager.named("stop")
     down[0] = False
     assert (await run(5)).startswith("✅") and len(manager.named("stop")) == 1
+
+
+async def test_a_vm_that_did_not_stop_after_a_task_is_tried_again(
+    manager, config, monkeypatch
+) -> None:
+    tasks = vmagent.AgentTasks(config, Model("<run>sleep 9</run>", "ok"))
+    post, down = manager.post, [False]
+
+    async def relay(vm, name, fields):
+        if name == "start" and fields["cmd"] == "sleep 9":
+            down[0] = True
+        if down[0]:
+            raise aiohttp.ClientConnectionError
+        return await post(vm, name, fields)
+
+    monkeypatch.setattr(vmagent.VM, "_post", relay)
+
+    async def run():
+        message = Message(Channel())
+
+        async def announce():
+            return message
+
+        await tasks.start(vmagent.Assignment(5, "t"), announce, None)
+        await asyncio.sleep(0)
+        return message.edits[-1][0]
+
+    assert (await run()).startswith("❌")
+    assert json.loads(tasks.path.read_text()) == {"messages": {}, "vms": ["5"]}
+    assert vmagent.AgentTasks(config, Model()).left_vms == {"5"}  # the next process knows too
+    down[0] = False
+    assert (await run()).startswith("✅")
+    names = [name for _, name, _ in manager.calls]
+    assert names.count("stop") == 1 and names.index("stop") < len(names) - 1
+    assert json.loads(tasks.path.read_text()) == NOTHING_LEFT
 
 
 async def test_a_command_whose_start_got_no_answer_is_not_sent_again(
