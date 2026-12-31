@@ -30,7 +30,7 @@ class CancelView(discord.ui.View):
     may be closed by then, and its placeholder retired (`SlashPlaceholder`). `timeout` must
     outlast the longest request. Not persistent on purpose: a restart kills the request anyway."""
 
-    def __init__(self, owner_id: int, timeout: float = CANCEL_TIMEOUT_SECONDS) -> None:
+    def __init__(self, owner_id: int, timeout: float | None = CANCEL_TIMEOUT_SECONDS) -> None:
         super().__init__(timeout=timeout)
         self.owner_id = owner_id
         self.task: asyncio.Task[Any] | None = None

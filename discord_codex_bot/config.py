@@ -218,6 +218,10 @@ class Config:
     image_gen_url: str
     cardscan_url: str
     cardscan_timeout_seconds: int
+    agent_vm_url: str
+    # Sent only to the VM manager, as a Bearer token.
+    agent_vm_secret: str = field(repr=False)
+    agent_models: tuple[str, ...]
     # Sent only to the image service, as a Bearer token; never in a log line, a prompt or a
     # message.
     image_gen_api_key: str = field(repr=False)
@@ -354,9 +358,7 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         codex_reasoning_effort=_effort(values),
         # Spare backend for spent ChatGPT quota or temporary Codex model capacity, written like a
         # stored model ("<backend>:<family>|<effort>"). Empty = report the failure instead.
-        codex_fallback_model=values.get(
-            "CODEX_FALLBACK_MODEL", "agy:gemini-helium|medium"
-        ).strip(),
+        codex_fallback_model=values.get("CODEX_FALLBACK_MODEL", "agy:gemini-helium|medium").strip(),
         codex_home=Path(values.get("CODEX_HOME", "/var/lib/codex")),
         codex_workspace=Path(values.get("CODEX_WORKSPACE", "/workspace")),
         # Same rules without the operator persona; used when a member set a personal style.
@@ -436,6 +438,17 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
         # the image service; empty = no <cardscan>. One scan is one image.
         cardscan_url=values.get("CARDSCAN_URL", "").strip(),
         cardscan_timeout_seconds=_bounded_int(values, "CARDSCAN_TIMEOUT_SECONDS", 90, 5, 600),
+        # The manager of the members' VMs on the host (agentvm/README.md); empty = no
+        # /<prefix>-agent. AGENT_MODELS is written like MODEL_CHAIN and takes Codex and agy.
+        agent_vm_url=values.get("AGENT_VM_URL", "").strip(),
+        agent_vm_secret=values.get("AGENT_VM_SECRET", "").strip(),
+        agent_models=tuple(
+            part.strip()
+            for part in (
+                values.get("AGENT_MODELS", "").strip() or "codex,agy:gemini-4-neon|medium"
+            ).split(",")
+            if part.strip()
+        ),
         image_gen_api_key=values.get("IMAGE_GEN_API_KEY", "").strip(),
         # One job from leaving the GPU queue to the last image downloaded; the wait before has
         # its own cap.
@@ -661,6 +674,16 @@ def load_config(env: Mapping[str, str] | None = None) -> Config:
             "CARDSCAN_URL must be an http:// or https:// URL with a host and no credentials, "
             "query or fragment"
         )
+    if config.agent_vm_url:
+        if not _plain_http_url(config.agent_vm_url):
+            raise ValueError(
+                "AGENT_VM_URL must be an http:// or https:// URL with a host and no credentials, "
+                "query or fragment"
+            )
+        if not config.agent_vm_secret:
+            raise ValueError("AGENT_VM_URL needs AGENT_VM_SECRET")
+    if any(entry != "codex" and not entry.startswith("agy:") for entry in config.agent_models):
+        raise ValueError("AGENT_MODELS takes codex and agy:<family>|<effort> only")
     local_params(config)  # a malformed value stops the start, not each local request
     return config
 
