@@ -100,9 +100,38 @@ def test_manifests_that_disagree_are_refused(repo, servers) -> None:
 def test_the_dockerfile_downloads_the_file_the_manifest_names(repo, servers) -> None:
     dockerfile = (ROOT / "Dockerfile").read_text()
     url = cli_versions.AGY_URL.format(release="${AGY_RELEASE}", file="${file}")
-    assert f'"{url}"' in dockerfile
+    assert f'"{url}" -o /tmp/agy.tar.gz' in dockerfile
+    assert 'echo "${sum}  /tmp/agy.tar.gz" | sha512sum -c -' in dockerfile
     for arch, file in cli_versions.AGY_FILES.items():
         assert f'{arch}) file={file} sum="${{AGY_SHA512_{arch.upper()}}}"' in dockerfile
     servers["file"] = "linux-new/agy.tar.gz"
     with pytest.raises(ValueError, match="unexpected Antigravity manifest"):
         cli_versions.main([], repo)
+
+
+@pytest.mark.parametrize("checksum", ["x\nRUN evil", "", "a" * 127, "A" * 128])
+def test_a_checksum_that_is_none_never_reaches_a_file(repo, servers, checksum) -> None:
+    servers |= {"AGY_RELEASE": f"9.0.2-{BUILD}", "AGY_SHA512_ARM64": checksum}
+    before = (repo / "Dockerfile").read_text()
+    with pytest.raises(ValueError, match="unexpected Antigravity manifest"):
+        cli_versions.main(["--write"], repo)
+    assert (repo / "Dockerfile").read_text() == before
+
+
+def test_the_same_version_built_again_is_an_update(repo, servers, capsys) -> None:
+    old = servers["AGY_RELEASE"]
+    servers["AGY_RELEASE"] = again = f"{old.partition('-')[0]}-1"
+    cli_versions.main([], repo)
+    assert capsys.readouterr().out == f"agy {old} {again}\n"
+
+
+def test_a_failed_download_changes_no_file(repo, servers, monkeypatch) -> None:
+    def gone(url: str) -> str:
+        raise OSError("connection reset")
+
+    monkeypatch.setattr(cli_versions, "sha256_of", gone)
+    servers |= {"CODEX_VERSION": "9.0.0", "GROK_VERSION": "9.0.1"}
+    before = (repo / "Dockerfile").read_text()
+    with pytest.raises(OSError):
+        cli_versions.main(["--write"], repo)
+    assert (repo / "Dockerfile").read_text() == before

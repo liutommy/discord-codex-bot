@@ -37,7 +37,6 @@ FILES = {
     "CODEX_VERSION": (
         ("Dockerfile", r"(?m)^(ARG CODEX_VERSION=)(\S+)$"),
         ("compose.yaml", r"(\$\{CODEX_VERSION:-)([^}]+)(?=\})"),
-        (".env.example", r"(?m)^(CODEX_VERSION=)(\S+)$"),
     ),
     "GROK_VERSION": (("xsearch/Dockerfile", r"(?m)^(ARG GROK_VERSION=)(\S+)$"),),
     "GROK_SHA256_AMD64": (("xsearch/Dockerfile", r"(?m)^(ARG GROK_SHA256_AMD64=)(\S+)$"),),
@@ -69,7 +68,7 @@ def version(text: str) -> str:
 
 
 def order(text: str) -> tuple[int, ...]:
-    return tuple(int(part) for part in re.split(r"[.-]", text))
+    return tuple(int(part) for part in text.split("."))
 
 
 def codex() -> dict[str, str]:
@@ -132,12 +131,18 @@ def write(root: Path, values: dict[str, str]) -> None:
             path.write_text(text)
 
 
+def newer(release: str, now: str) -> bool:
+    """An older version is a release taken back; the same version built again is an update."""
+    (ours, _, _), (theirs, _, _) = now.partition("-"), release.partition("-")
+    return release != now and order(theirs) >= order(ours)
+
+
 def outdated(root: Path) -> dict[str, tuple[str, str, dict[str, str]]]:
-    """name -> (pinned, newest, values to write). An older "newest" is a release taken back."""
+    """name -> (pinned, newest, values to write)."""
     found = {}
     for name, (key, newest) in CLIS.items():
         values, now = newest(), pinned(root, key)
-        if order(values[key]) > order(now):
+        if newer(values[key], now):
             found[name] = (now, values[key], values)
     return found
 
@@ -146,11 +151,16 @@ def main(argv: list[str] | None = None, root: Path = ROOT) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--write", action="store_true", help="update the files")
     args = parser.parse_args(argv)
-    for name, (now, newest, values) in outdated(root).items():
-        if args.write:
-            if name == "grok":
-                values |= grok_checksums(newest)
-            write(root, values)
+    found = outdated(root)
+    if args.write:
+        # Every value is known, and every place found, before the first file changes.
+        values = {key: value for _, _, new in found.values() for key, value in new.items()}
+        if "grok" in found:
+            values |= grok_checksums(found["grok"][1])
+        for key in values:
+            pinned(root, key)
+        write(root, values)
+    for name, (now, newest, _) in found.items():
         print(name, now, newest)
     return 0
 
