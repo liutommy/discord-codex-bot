@@ -25,3 +25,15 @@ jobs:
       - run: uv run pytest
         env:
           REQUIRE_CHROMIUM: "1"  # a broken browser install must fail CI, not skip the tests
+
+  agentvm-net:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: agentvm/net/go.mod
+          cache-dependency-path: agentvm/net/go.sum
+      - run: test -z "$(gofmt -l .)" && go vet ./... && go test -race ./...
+        working-directory: agentvm/net
