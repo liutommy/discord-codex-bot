@@ -4,11 +4,14 @@ As vfkit it opens the disk like a VM does and answers on the vsock socket with t
 code of agentvm/guest/agent.py, but runs the commands on this machine. As agentvm-net it only
 creates its socket.
 
-FAKE_GUEST   how the guest misbehaves, see `spoil`. Empty: it does not.
-FAKE_LINGER  seconds that the disk stays open after this process was killed.
+fake.json next to this file says how, because the manager passes no environment on:
+agent   the path of agentvm/guest/agent.py
+guest   how the guest misbehaves, see `spoil`. Absent: it does not.
+linger  seconds that the disk stays open after this process was killed.
 """
 
 import importlib.util
+import json
 import os
 import pathlib
 import socket
@@ -16,8 +19,9 @@ import subprocess
 import sys
 import time
 
-AGENT = os.environ["FAKE_AGENT"]  # the path of agentvm/guest/agent.py
-MODE = os.environ.get("FAKE_GUEST", "")
+HERE = pathlib.Path(__file__).parent
+SETTINGS = json.loads((HERE / "fake.json").read_text())
+MODE = SETTINGS.get("guest", "")
 
 
 def listen(path, kind):
@@ -62,13 +66,14 @@ def guest(argv):
     disk = next(d for d in devices if "virtio-blk" in d and "readonly" not in d).split("path=")[1]
     path = next(d for d in devices if "virtio-vsock" in d).split("socketURL=")[1].split(",")[0]
     held = os.open(disk, os.O_RDWR)
-    linger = os.environ.get("FAKE_LINGER")
-    if linger:
-        subprocess.Popen(["/bin/sleep", linger], pass_fds=[held], start_new_session=True)
+    if "linger" in SETTINGS:
+        subprocess.Popen(
+            ["/bin/sleep", SETTINGS["linger"]], pass_fds=[held], start_new_session=True
+        )
     if MODE == "never_ready":
         time.sleep(60)
 
-    spec = importlib.util.spec_from_file_location("agent", AGENT)
+    spec = importlib.util.spec_from_file_location("agent", SETTINGS["agent"])
     agent = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(agent)
     agent.member = lambda *command: list(command)
@@ -90,6 +95,8 @@ def guest(argv):
 
 
 def main(argv):
+    with open(HERE / "variables", "a") as f:
+        f.write(json.dumps(sorted(os.environ)) + "\n")
     if argv[0] == "-socket":
         if MODE == "no_network":
             sys.exit(1)

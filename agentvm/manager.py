@@ -557,6 +557,7 @@ class Manager:
             os.unlink(path)
         net = subprocess.Popen(
             net_argv(self.cfg, ws),
+            env=TOOL_ENV,
             cwd="/",
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -608,6 +609,7 @@ class Manager:
             # A guest can make vfkit print without end, so its output must not reach a file.
             proc = subprocess.Popen(
                 vfkit_argv(self.cfg, ws, disk, self.image),
+                env=TOOL_ENV,
                 cwd="/",
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,

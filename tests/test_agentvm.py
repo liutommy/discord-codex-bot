@@ -48,9 +48,19 @@ def home():
 
 
 @pytest.fixture
-def config(home, monkeypatch):
-    monkeypatch.setenv("FAKE_AGENT", str(ROOT / "agentvm" / "guest" / "agent.py"))
+def fake(home):
+    """Sets how the VMs that start from now on behave, see fake_vfkit.py."""
 
+    def behave(**settings):
+        settings["agent"] = str(ROOT / "agentvm" / "guest" / "agent.py")
+        (home / "fake.json").write_text(json.dumps(settings))
+
+    behave()
+    return behave
+
+
+@pytest.fixture
+def config(home, fake):
     def make(**changes):
         for name in ("vfkit", "net"):
             program = home / name
@@ -197,8 +207,8 @@ def test_stop_ends_a_job_and_keeps_the_files(vms):
     assert ended(one, A, "b")["output"] == "kept\n"
 
 
-def test_a_stop_during_the_boot_wins(vms, monkeypatch):
-    monkeypatch.setenv("FAKE_GUEST", "never_ready")
+def test_a_stop_during_the_boot_wins(vms, fake):
+    fake(guest="never_ready")
     one = vms()
     seen = []
     request = threading.Thread(target=lambda: seen.append(refusal(one.start, A, "a", "true")))
@@ -224,23 +234,23 @@ def test_a_stop_also_ends_a_request_that_has_no_vm_yet(vms):
     assert one.state(A) == "absent"
 
 
-def test_no_second_vm_while_the_disk_is_open(vms, monkeypatch):
-    monkeypatch.setenv("FAKE_LINGER", "3")
+def test_no_second_vm_while_the_disk_is_open(vms, fake):
+    fake(linger="3")
     one = vms(release_s=0.3)
     one.start(A, "a", "true")
     assert refusal(one.stop, A) == (503, "disk_in_use")
     assert refusal(one.start, A, "b", "true") == (503, "disk_in_use")
-    monkeypatch.delenv("FAKE_LINGER")
+    fake()
     time.sleep(3)
     one.start(A, "b", "echo again")
     assert ended(one, A, "b")["output"] == "again\n"
 
 
-def test_a_stopped_vm_gives_up_its_place_once_its_disk_is_closed(vms, monkeypatch):
-    monkeypatch.setenv("FAKE_LINGER", "3")
+def test_a_stopped_vm_gives_up_its_place_once_its_disk_is_closed(vms, fake):
+    fake(linger="3")
     one = vms(release_s=0.3)
     one.start(A, "a", "sleep 30")
-    monkeypatch.delenv("FAKE_LINGER")
+    fake()
     one.start(B, "b", "sleep 30")
     assert refusal(one.stop, A) == (503, "disk_in_use")
     assert refusal(one.start, C, "c", "true") == (503, "disk_in_use")
@@ -280,8 +290,15 @@ def test_a_dead_network_ends_the_vm(vms):
     wait_state(one, A, "stopped")
 
 
-def test_no_vm_without_its_network(vms, monkeypatch):
-    monkeypatch.setenv("FAKE_GUEST", "no_network")
+def test_the_programs_get_no_variable_of_the_manager(vms, home, monkeypatch):
+    monkeypatch.setenv("OPERATOR_TOKEN", "x")
+    vms().start(A, "a", "true")
+    seen = [json.loads(line) for line in (home / "variables").read_text().splitlines()]
+    assert len(seen) == 2 and not any("OPERATOR_TOKEN" in names for names in seen)
+
+
+def test_no_vm_without_its_network(vms, fake):
+    fake(guest="no_network")
     one = vms()
     assert refusal(one.start, A, "a", "true") == (500, "vm_did_not_start")
     assert one.vms == {}
@@ -329,25 +346,25 @@ def test_two_managers_do_not_share_a_state_dir(vms):
         ("silent", "no_answer"),
     ],
 )
-def test_a_guest_that_breaks_the_protocol_loses_its_vm(vms, monkeypatch, mode, why):
-    monkeypatch.setenv("FAKE_GUEST", mode)
+def test_a_guest_that_breaks_the_protocol_loses_its_vm(vms, fake, mode, why):
+    fake(guest=mode)
     one = vms(boot_s=2)
     assert refusal(one.start, A, "a", "true") == (502, why)
     assert one.vms == {}
-    monkeypatch.delenv("FAKE_GUEST")
+    fake()
     one.start(A, "a", "echo fine")
     assert ended(one, A, "a")["output"] == "fine\n"
 
 
-def test_bytes_that_nobody_asked_for_end_the_vm(vms, monkeypatch):
-    monkeypatch.setenv("FAKE_GUEST", "unasked_bytes")
+def test_bytes_that_nobody_asked_for_end_the_vm(vms, fake):
+    fake(guest="unasked_bytes")
     one = vms()
     assert refusal(one.start, A, "a", "true")[0] == 502
     assert one.vms == {}
 
 
-def test_a_broken_disk_is_reported_as_such(vms, monkeypatch):
-    monkeypatch.setenv("FAKE_GUEST", "disk_broken")
+def test_a_broken_disk_is_reported_as_such(vms, fake):
+    fake(guest="disk_broken")
     assert refusal(vms().start, A, "a", "true") == (500, "disk_broken")
 
 
