@@ -323,7 +323,7 @@ with sync_playwright() as p:
 """
     rig.call("put", A, path="page.py", data=base64.b64encode(page.encode()).decode())
     got = rig.run(A, "python3 page.py")
-    check("the browser fills in a form and follows it", "101" in got["output"], got)
+    check("the browser fills in a form and follows it", "101" in got["output"], got["output"][-300:])
     code, shot = rig.call("get", A, path="page.png")
     check("and takes a picture", code == 200 and len(shot["data"]) > 20_000, code)
 
