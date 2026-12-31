@@ -4280,11 +4280,10 @@ class DiscordCodexClient(discord.Client):
             return
         key = ThreadStore.key(interaction.guild_id, interaction.channel_id, interaction.user.id)
         task = self.active.get(key)
-        stopped_agent = self.agents.stop(interaction.user.id)
         if task is not None and not task.done():
             task.cancel()
             text = "已取消你在這個頻道進行中的請求。"
-        elif stopped_agent:
+        elif self.agents.stop(interaction.user.id):
             text = "已停止你的 agent 任務。"
         else:
             text = "你在這個頻道沒有進行中的請求。"

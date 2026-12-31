@@ -2330,6 +2330,17 @@ async def test_stop_command_cancels_only_an_in_flight_request(client) -> None:
     await asyncio.sleep(0)
     assert sent[-1] == "已取消你在這個頻道進行中的請求。" and task.cancelled()
 
+    # An agent task is only stopped when no question is under way.
+    agent = asyncio.get_running_loop().create_task(asyncio.sleep(5))
+    client.agents.running[USER] = agent
+    client.active[key] = asyncio.get_running_loop().create_task(asyncio.sleep(5))
+    await client.stop_command(interaction)
+    await asyncio.sleep(0)
+    assert client.active[key].cancelled() and not agent.done()
+    await client.stop_command(interaction)
+    await asyncio.sleep(0)
+    assert sent[-1] == "已停止你的 agent 任務。" and agent.cancelled()
+
 
 async def test_answer_feeds_the_alerter(client, backends, monkeypatch) -> None:
     events = []
