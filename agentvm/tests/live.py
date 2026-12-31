@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # ruff: noqa: E501, UP031 (shell commands kept on one line)
-"""Acceptance test on the Mac: a real manager, real VMs, the real internet. About five minutes, up
-to 4 GB of memory.
+"""Acceptance test on the Mac: a real manager, real VMs, the real internet. Up to
+4 GB of memory.
 
 live.py --image DIR --net PROGRAM [--only name,name]
 
@@ -10,6 +10,7 @@ deletes it afterwards."""
 
 import argparse
 import base64
+import hashlib
 import json
 import os
 import re
@@ -157,6 +158,10 @@ def basics(rig):
         got["exit"] == 0 and "missing" not in got["output"] and "ok" in got["output"],
         got["output"],
     )
+    with open(HERE + "/../guest/agent.py", "rb") as f:
+        ours = hashlib.sha256(f.read()).hexdigest()
+    got = rig.run(A, "sha256sum < /usr/sbin/agent")
+    check("the image was built from this guest/agent.py", got["output"].split()[0] == ours)
     data = os.urandom(3_000_000)
     check(
         "put", rig.call("put", A, path="in/a b.bin", data=base64.b64encode(data).decode())[0] == 200
@@ -328,9 +333,7 @@ def two(rig):
     for thread in threads:
         thread.join()
     check("both filled their memory", all(done[ws]["output"] == "full\n" for ws in (A, B)), done)
-    got = rig.run(
-        A, "python3 -c 'b=[]\nwhile True: b.append(b\"x\"*(16<<20))'; echo $?"
-    )
+    got = rig.run(A, "python3 -c 'b=[]\nwhile True: b.append(b\"x\"*(16<<20))'; echo $?")
     check(
         "too much memory ends the command, not the VM", got["output"].strip().endswith("137"), got
     )
