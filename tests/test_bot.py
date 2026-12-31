@@ -2001,15 +2001,27 @@ async def test_a_switched_off_router_leaves_the_menu_and_the_help(client, off) -
         await bot.close()
 
 
-async def test_the_local_model_is_in_the_help_only_while_it_is_on(client) -> None:
-    for config, there in (
-        (_routers(client.config), False),
-        (_routers(client.config, "local"), True),
-    ):
-        client.config = config
-        assert ("地端模型" in client.help_sheet().split("**模型來源**")[-1]) is there
-        assert "{local}" not in client.help_sheet() + client.help_guide()
-        assert "{providers}" not in client.help_guide()
+@pytest.mark.parametrize("on", [(), *((b,) for b in ROUTER_SETTINGS), tuple(ROUTER_SETTINGS)])
+async def test_the_help_names_a_router_only_while_it_is_on(client, on) -> None:
+    """The image service stays on: its queue text named the local model as well."""
+    bot = DiscordCodexClient(replace(_routers(client.config, *on), image_gen_url="http://h"))
+    try:
+        for text in (bot.help_sheet(), bot.help_guide()):
+            assert "用地端畫" in text
+            for router in ROUTER_SETTINGS:
+                assert (bot_module.BACKEND_LABELS[router] in text) is (router in on)
+            assert ("免費模型" in text) is ("openrouter" in on or "orcarouter" in on)
+            for placeholder in (
+                "providers",
+                "free",
+                "free_menu",
+                "free_note",
+                "local",
+                "image_queue",
+            ):
+                assert f"{{{placeholder}}}" not in text
+    finally:
+        await bot.close()
 
 
 @pytest.mark.parametrize("stored", ["local:m|high", "openrouter:x/y:free", "orcarouter:x/y-free"])

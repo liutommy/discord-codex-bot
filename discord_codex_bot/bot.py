@@ -1801,7 +1801,7 @@ class DiscordCodexClient(discord.Client):
             emoji_reply=self.config.emoji_reply,  # read only with emoji on (_features)
             image=self.images.enabled,
             cards=cardscan.enabled(self.config),
-            local=offered(LOCAL, self.config),
+            sources=self._sources(),
         )
         docs = [d for d in (apis.render_doc(self.apis), cardscan.render_doc(self.config)) if d]
         return "\n".join([sheet, *docs])
@@ -1817,8 +1817,7 @@ class DiscordCodexClient(discord.Client):
             emoji_reply=self.config.emoji_reply,  # read only with emoji on (_features)
             image=self.images.enabled,
             cards=cardscan.enabled(self.config),
-            local=offered(LOCAL, self.config),
-            providers="／".join(self._provider_names()),
+            sources=self._sources(),
         )
 
     def _provider_choices(self) -> list[app_commands.Choice[str]]:
@@ -1826,7 +1825,10 @@ class DiscordCodexClient(discord.Client):
         return [choice for choice in PROVIDER_CHOICES if offered(choice.value, self.config)]
 
     def _provider_names(self) -> list[str]:
-        return [BACKEND_LABELS[choice.value] for choice in self._provider_choices()]
+        return [BACKEND_LABELS[source] for source in self._sources()]
+
+    def _sources(self) -> list[str]:
+        return [choice.value for choice in self._provider_choices()]
 
     def _image_order(self) -> str:
         """The routing table's image list as members read it ("Codex、Grok、Gemini 4 Hydrogen");
