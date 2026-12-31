@@ -23,7 +23,7 @@ func run() error {
 	denyFile := flag.String("deny-file", "", "file with further addresses or prefixes to refuse, one per line")
 	maxConns := flag.Int64("max-conns", 4096, "connections open at once; more would use up the host's ports")
 	flag.Parse()
-	if *socket == "" || *member == "" || *recordPath == "" || flag.NArg() > 0 {
+	if *socket == "" || *member == "" || *recordPath == "" || *recordKeep < 1 || flag.NArg() > 0 {
 		flag.Usage()
 		os.Exit(2)
 	}

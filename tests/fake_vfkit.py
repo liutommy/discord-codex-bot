@@ -8,6 +8,8 @@ fake.json next to this file says how, because the manager passes no environment 
 agent   the path of agentvm/guest/agent.py
 guest   how the guest misbehaves, see `spoil`. Absent: it does not.
 linger  seconds that the disk stays open after this process was killed.
+
+While a file sync_fails is next to this file, a sync of the disk fails.
 """
 
 import importlib.util
@@ -78,7 +80,12 @@ def guest(argv):
     spec.loader.exec_module(agent)
     agent.member = lambda *command: list(command)
     synced = disk.removesuffix(".new") + ".synced"
-    agent.Agent.sync = lambda self: pathlib.Path(synced).write_text("") is not None
+
+    def sync(self):
+        pathlib.Path(synced).write_text("")
+        return not (HERE / "sync_fails").exists()
+
+    agent.Agent.sync = sync
     work = disk.removesuffix(".new") + ".work"  # the files on the disk of the member
     os.makedirs(work, exist_ok=True)
     os.chdir(work)

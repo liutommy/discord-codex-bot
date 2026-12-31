@@ -440,23 +440,25 @@ func TestPolicy(t *testing.T) {
 }
 
 func TestRecordKeepsABoundedNumberOfFiles(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "record")
-	record, err := OpenRecord(path, "42", 1000, 3)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for range 200 {
-		if err := record.Write(Event{Event: "open", Proto: "tcp", Dst: public + ":443"}); err != nil {
+	for _, keep := range []int{1, 3} {
+		path := filepath.Join(t.TempDir(), "record")
+		record, err := OpenRecord(path, "42", 1000, keep)
+		if err != nil {
 			t.Fatal(err)
 		}
-	}
-	files, _ := filepath.Glob(path + "*")
-	if len(files) != 3 {
-		t.Fatalf("files: %v", files)
-	}
-	for _, file := range files {
-		if info, _ := os.Stat(file); info.Size() > 1000 || info.Mode().Perm() != 0o600 {
-			t.Errorf("%s: %d bytes, mode %v", file, info.Size(), info.Mode())
+		for range 200 {
+			if err := record.Write(Event{Event: "open", Proto: "tcp", Dst: public + ":443"}); err != nil {
+				t.Fatal(err)
+			}
+		}
+		files, _ := filepath.Glob(path + "*")
+		if len(files) != keep {
+			t.Fatalf("keep %d: %v", keep, files)
+		}
+		for _, file := range files {
+			if info, _ := os.Stat(file); info.Size() > 1000 || info.Mode().Perm() != 0o600 {
+				t.Errorf("%s: %d bytes, mode %v", file, info.Size(), info.Mode())
+			}
 		}
 	}
 }

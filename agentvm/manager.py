@@ -487,8 +487,10 @@ class Manager:
         """An end that nobody asked for: first what background processes wrote after the last job
         goes to the disk."""
         if not vm.why:
-            with suppress(GuestFault):
+            try:
                 vm.ask({"op": "sync"}, seconds=self.cfg.answer_s)
+            except GuestFault as fault:
+                why = str(fault)  # a broken disk must not replace the copy
         return self._end(vm, why)
 
     def _watch(self, vm):
