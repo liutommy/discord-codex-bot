@@ -530,8 +530,9 @@ a thread gets all of them. The same rule covers a `/codex-model` switch, routing
 over and the way back, and a thread that can no longer be resumed. The text holds at most
 `GROK_HISTORY_CHARS` characters: questions and answers first, from the latest back, then the steps.
 Turns that did not fit go along with the next request. When a spare takes over in the middle of an
-answer, it also gets the steps of that answer (`WORK_SO_FAR`). An answer that failed, was cancelled or was cut off by a restart stays in the record,
-marked as broken off, so "go on" continues it. A picture is recorded by its name only.
+answer, it also gets the steps of that answer (`WORK_SO_FAR`). An answer that failed, was cancelled
+or was cut off by a restart stays in the record, marked as broken off, so "go on" continues it. A
+picture is recorded by its name only.
 
 `CODEX_HOME/discord_threads.json` maps members and answers to conversations. A conversation that no
 entry names any more is deleted after a day. An entry written before this record existed is read once
