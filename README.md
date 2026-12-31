@@ -176,7 +176,8 @@ Guild-scoped slash commands normally appear quickly. Run:
 ```
 
 Every slash command is named from `COMMAND_PREFIX` (default `codex`): `/<prefix>`,
-`/<prefix>-status`, `-reset`, `-remember`, `-forget`, `-memory`, `-style`, `-track`, `-wish`, `-wishes`, `-image` (only with `IMAGE_GEN_URL` set). This README uses the
+`/<prefix>-status`, `-reset`, `-remember`, `-forget`, `-memory`, `-style`, `-track`, `-wish`, `-wishes`, `-image` (only with `IMAGE_GEN_URL` set),
+`-agent` (only with `AGENT_VM_URL` set). This README uses the
 default; set `COMMAND_PREFIX=my-bot` in `.env` and recreate to rename them all at once.
 
 ### Wishlist
@@ -791,6 +792,28 @@ names, passcode and Konami cid, listing the candidates of every uncertain card. 
 screenshot is split by its section headers; a photo is split by card outlines, and when
 `GEMINI_API_KEY` is set and Gemini marks more cards than the outlines found, the Bot scans again
 with Gemini's boxes.
+
+### Agent tasks in a member's own virtual machine (optional, `AGENT_VM_URL`)
+
+`/<prefix>-agent` gives a task to a model that works on it by running commands, for as long as it
+takes. Each member has a virtual machine of their own on the Docker host, run by the manager in
+[`agentvm/`](agentvm/README.md) and reached through its own relay (`deploy/orbstack/README.md`).
+
+- **Loop** (`vmagent.py`): the model answers with `<run>commands</run>`, the Bot runs them in the
+  VM and sends the output back, until an answer holds no tag. `<look>path</look>` shows the model
+  an image of the VM. The commands never run in the Bot's container, and the VM gets no key and no
+  login. A task ends after 200 steps; a single command has no time limit.
+- **Models**: `AGENT_MODELS` in order, by default Codex, then Gemini 4 Neon when Codex cannot
+  answer. The next model gets the whole exchange so far. Each model turn waits in the same queue as
+  the other questions; the time a command runs does not hold a place in it.
+- **Progress**: one message shows the step, when it began, when the command last wrote something,
+  its last lines and a stop button. `/<prefix>-stop` ends the task too when no question of the
+  member is under way.
+- **Tasks**: one per member, two at a time, the others wait in order. A task that a restart of the
+  Bot interrupted is marked as such; the files stay.
+- **Files**: attachments go to `/work/in`. New files in `/work/out` come back with the answer, at
+  most 10 and each up to 8 MB or the server's upload limit. `/work`, its `NOTES.md` and installed
+  packages stay for the member's next task; `reset:True` empties the machine first.
 
 ### Image generation (optional, `IMAGE_GEN_URL`)
 

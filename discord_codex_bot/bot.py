@@ -13,7 +13,7 @@ from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import UTC, timedelta
 from datetime import datetime as _dt
-from pathlib import Path
+from pathlib import Path, PurePath
 from typing import NamedTuple
 from urllib.parse import urlsplit
 
@@ -39,6 +39,7 @@ from . import (
     sandbox,
     search,
     tags,
+    vmagent,
     xsearch,
 )
 from .access import check_access
@@ -988,6 +989,7 @@ class DiscordCodexClient(discord.Client):
             lambda handle, since_id, **page: xsearch.recent_posts(config, handle, since_id, **page),
             config.x_tracking_interval_minutes,
         )
+        self.agents = vmagent.AgentTasks(config, self._ask_agent_model)
         # Operator commands (python -m discord_codex_bot.admin) run here, in this process, so
         # they go through the same in-memory stores and checks as members' own commands.
         self.admin = AdminServer(self, admin_root(config))
@@ -1125,6 +1127,14 @@ class DiscordCodexClient(discord.Client):
                     name=f"{prefix}-image",
                     description="生成圖片：描述要畫什麼，可選模型、比例、張數",
                     callback=self.image_command,
+                )
+            )
+        if vmagent.enabled(config):
+            self.tree.add_command(
+                app_commands.Command(
+                    name=f"{prefix}-agent",
+                    description="交辦任務：Bot 在你專屬的 Linux 電腦裡動手做到完成",
+                    callback=self.agent_command,
                 )
             )
         self.tree.add_command(
@@ -1508,6 +1518,8 @@ class DiscordCodexClient(discord.Client):
             task = getattr(self, "_grok_models_task", None)
             if task is None or task.done():
                 self._grok_models_task = asyncio.create_task(self._load_grok_models())
+        if vmagent.enabled(self.config) and not getattr(self, "_agent_recovery", None):
+            self._agent_recovery = asyncio.create_task(self.agents.after_restart(self))
         if self.config.default_model.startswith(f"{GROK}:") and not self.config.model_chain:
             LOGGER.warning(
                 "DEFAULT_MODEL is Grok but MODEL_CHAIN is empty: turns Grok cannot take (GIF/WebP "
@@ -4271,6 +4283,8 @@ class DiscordCodexClient(discord.Client):
         if task is not None and not task.done():
             task.cancel()
             text = "已取消你在這個頻道進行中的請求。"
+        elif self.agents.stop(interaction.user.id):
+            text = "已停止你的 agent 任務。"
         else:
             text = "你在這個頻道沒有進行中的請求。"
         await interaction.response.send_message(text, ephemeral=True)
@@ -5618,6 +5632,91 @@ class DiscordCodexClient(discord.Client):
         # replying to the answer (or @mentioning the Bot here afterwards) continues it.
         entry = self._slash_entry(self.wish_command, "request")
         await self._slash_ask(interaction, request, [], "", new=True, wish=True, entry=entry)
+
+    @app_commands.rename(task="任務", file="檔案")
+    @app_commands.describe(
+        task="要完成的事；Bot 會自己寫程式、裝套件、上網、操作瀏覽器，做完把結果和檔案交給你",
+        file="選填：任務要用的檔案，任何格式都可以，8 MB 以內",
+        reset="選填：先清空你的工作區（之前的檔案、套件與筆記都會刪除）",
+    )
+    async def agent_command(
+        self,
+        interaction: discord.Interaction,
+        task: str,
+        file: discord.Attachment | None = None,
+        reset: bool = False,
+    ) -> None:
+        task = task.strip()
+        reason = self._access(
+            interaction.guild_id, interaction.channel, interaction.channel_id
+        ) or self._validate(task, [])
+        if not reason and file is not None and file.size > vmagent.MAX_FILE_BYTES:
+            reason = f"檔案必須小於 {vmagent.MAX_FILE_BYTES // 1_000_000} MB。"
+        if not reason and interaction.user.id in self.agents.running:
+            reason = (
+                "你已經有一個 agent 任務在進行，做完或停止後才能交辦下一個"
+                f"（停止：任務訊息上的按鈕，或 /{self.config.command_prefix}-stop）。"
+            )
+        if reason:
+            await interaction.response.send_message(reason, ephemeral=True)
+            return
+        # Not the interaction's own message: its token closes after 15 minutes, a task may not.
+        view = CancelView(interaction.user.id, timeout=None)
+        job = vmagent.Assignment(
+            interaction.user.id, task, [], reset, self._filesize_limit(interaction.guild)
+        )
+
+        async def announce() -> discord.Message | None:
+            await interaction.response.send_message(
+                format_reply(task, "", has_image=file is not None, effort="agent").strip()
+            )
+            try:
+                if file is not None:
+                    job.uploads.append((PurePath(file.filename).name, await file.read()))
+                return await interaction.channel.send(vmagent.QUEUED, view=view)
+            except (discord.HTTPException, aiohttp.ClientError):
+                LOGGER.exception("Agent task not started channel=%s", interaction.channel_id)
+                await interaction.followup.send(
+                    "任務沒有開始：讀不到檔案，或 Bot 不能在這個頻道發訊息。", ephemeral=True
+                )
+                return None
+
+        # Nothing is awaited since the check above, so two commands at once cannot both start.
+        view.task = self.agents.start(job, announce, view)
+        LOGGER.info("Agent task guild=%s user=%s", interaction.guild_id, interaction.user.id)
+
+    async def _ask_agent_model(
+        self, via: Resolved, text: str, images: Sequence[Path], resume: str
+    ) -> CodexResult:
+        """One model turn of an agent task, in the SerialQueue like every other. The commands
+        it asks for run between two turns, so they hold up nobody."""
+
+        async def turn() -> CodexResult:
+            if via.backend == AGY:
+                agy_module.check_pool(via.model, self.agy_quota)
+                try:
+                    return await run_agy(
+                        text, self.config, via.model, images, resume, raw=True, plain=True
+                    )
+                except AgyUnavailable as error:
+                    agy_module.note_spent(via.model, error, self.agy_quota)
+                    raise
+            return await run_codex(
+                text,
+                self.config,
+                images,
+                via.effort,
+                resume,
+                raw=True,
+                isolated=True,
+                web_search=True,
+            )
+
+        while True:
+            try:
+                return await self.queue.run(turn)
+            except QueueFullError:  # the task has time; do not lose it to a busy minute
+                await asyncio.sleep(5)
 
     async def _slash_ask(
         self,

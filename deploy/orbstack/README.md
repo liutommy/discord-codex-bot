@@ -14,7 +14,7 @@ Mac side.
 
 | File | Purpose |
 |---|---|
-| `machine/usr/local/sbin/dcb-firewall` | Owns `DOCKER-USER` and `DCB-INPUT` (IPv4 and IPv6): containers reach the internet but no private or special address (the Mac, the LAN, the router's WAN address, OrbStack's networks, the machine's own services). Loads atomically and verifies the live chains. The only exceptions are the llm bridge's gateway on `DCB_LLM_RELAY_PORT` (local LLM relay), `DCB_IMG_RELAY_PORT` (image service relay) and `DCB_CARD_RELAY_PORT` (card recognition relay), each only when set (below). |
+| `machine/usr/local/sbin/dcb-firewall` | Owns `DOCKER-USER` and `DCB-INPUT` (IPv4 and IPv6): containers reach the internet but no private or special address (the Mac, the LAN, the router's WAN address, OrbStack's networks, the machine's own services). Loads atomically and verifies the live chains. The only exceptions are the llm bridge's gateway on `DCB_LLM_RELAY_PORT` (local LLM relay), `DCB_IMG_RELAY_PORT` (image service relay), `DCB_CARD_RELAY_PORT` (card recognition relay) and `DCB_AGENT_RELAY_PORT` (relay to the members' virtual machines), each only when set (below). |
 | `machine/usr/local/sbin/dcb-probe` | Positive control for the firewall, run from each network it is given: blocked targets must be unreachable, public ones reachable, and every subnet must lie in the Docker pool, except compose.yaml's llm network (`172.31.254.0/24`), accepted only on its bridge `br-dcb-llm`. |
 | `machine/usr/local/sbin/dcb-up` | The only path to "up": firewall, compose config check (every service `restart: "no"`), probe from every project network, `compose up -d`, then the containers' restart policies. Also refuses external and non-bridge networks, and any service that sets `network_mode`. A gate whose tool fails (`jq`, `docker inspect`) counts as failed, never as "nothing found": a running stack is stopped. Stops a running stack when the firewall fails or the probe finds a leak. |
 | `machine/usr/local/sbin/dcb-guard` | Every 2 minutes: re-applies the firewall, starts missing services and restarts a bot unhealthy for too long (both through `dcb-up`), gives up after repeated crashes, flags gateway anomalies, and writes the wake request (below). |
@@ -165,10 +165,10 @@ Mac: dcb-llm-relay.py runs `orb -m dcb -u <user> socat ... STDIO` and pipes it t
   has only the `bot` service on it. The subnet lies outside the address pool so that the firewall
   and the probe can name it.
 - `dcb-firewall` lets `br-dcb-llm` open TCP connections to `172.31.254.1` on `DCB_LLM_RELAY_PORT`,
-  `DCB_IMG_RELAY_PORT` (image service relay, below) and `DCB_CARD_RELAY_PORT` (card recognition
-  relay, below) only. Every other port there, and every other bridge, stays rejected, so the
-  probe's checks from every network still hold. All three ports empty: nothing on the llm bridge
-  reaches the machine.
+  `DCB_IMG_RELAY_PORT` (image service relay, below), `DCB_CARD_RELAY_PORT` (card recognition
+  relay, below) and `DCB_AGENT_RELAY_PORT` (relay to the members' virtual machines, below) only.
+  Every other port there, and every other bridge, stays rejected, so the probe's checks from every
+  network still hold. All four ports empty: nothing on the llm bridge reaches the machine.
 - Each relay worker runs `orb -m <machine> -u <user> socat -T<idle> -t<idle>
   TCP-LISTEN:<port>,bind=172.31.254.1,reuseaddr,reuseport STDIO,shut-close` as the machine's
   unprivileged user. `reuseport` lets the workers listen at the same time; socat without `fork`
@@ -212,10 +212,20 @@ The Bot's `.env` points at it: `IMAGE_GEN_URL=http://172.31.254.1:<DCB_IMG_RELAY
 
 The card recognition service (`docs/card-scan.md`) runs on the Mac bound to `127.0.0.1` only and
 is reached through a third instance on its own port, `DCB_CARD_RELAY_PORT`, with its own rule in
-`dcb-firewall` (all three ports must differ). The Bot sends one scan at a time, so the example
+`dcb-firewall` (all ports must differ). The Bot sends one scan at a time, so the example
 config gives the instance 2 workers and a 120 s idle timeout.
 
 The Bot's `.env` points at it: `CARDSCAN_URL=http://172.31.254.1:<DCB_CARD_RELAY_PORT>`.
+
+### Relay to the members' virtual machines
+
+The manager of the virtual machines (`agentvm/README.md`) runs on the Mac bound to `127.0.0.1`
+only and is reached through a further instance on its own port, `DCB_AGENT_RELAY_PORT`, with its own
+rule in `dcb-firewall`. Every request carries the manager's secret. The Bot asks for the progress of
+a command with short requests, so a command may run longer than the relay's idle timeout. The
+example config gives the instance 4 workers: two tasks at a time, and room for a stop.
+
+The Bot's `.env` points at it: `AGENT_VM_URL=http://172.31.254.1:<DCB_AGENT_RELAY_PORT>`.
 
 ## Install on the machine
 
@@ -251,12 +261,13 @@ For the local LLM relay, also as root in the machine:
 apt-get install -y socat
 # /etc/default/dcb: DCB_LLM_RELAY_PORT=<port>, an integer 1024-65535, for the image service
 # relay DCB_IMG_RELAY_PORT=<another port> and for the card recognition relay
-# DCB_CARD_RELAY_PORT=<a third port> (empty = no rule for it)
+# DCB_CARD_RELAY_PORT=<a third port>, for the virtual machines DCB_AGENT_RELAY_PORT=<a fourth port>
+# (empty = no rule for it)
 systemctl reload dcb-firewall
 iptables -S DCB-INPUT | grep br-dcb-llm    # one rule for 172.31.254.1 per port that is set
 ```
 
-With all three ports set the check lists exactly three rules, one per port. `dcb-firewall` exits 1
+The check lists exactly one rule per port that is set. `dcb-firewall` exits 1
 and loads nothing when a port is set but is not an integer 1024-65535, or when two of the set
 ports are the same.
 
@@ -375,3 +386,34 @@ tail ~/Library/Logs/dcb-card-relay.log
 
 Then set `CARDSCAN_URL=http://172.31.254.1:<DCB_CARD_RELAY_PORT>` in the checkout's `.env` and
 deploy. After installing a new relay script, `launchctl kickstart -k` this instance too.
+
+### Members' virtual machines
+
+Build the image and the network program and write the configuration as `agentvm/README.md`
+describes, with `port` set to `<AGENT_VM_PORT>`. Put the router's WAN address into `deny_file`: the
+virtual machines reach the internet, and the router may answer on that address from inside. Then
+start the manager:
+
+```sh
+install -m 755 agentvm/manager.py ~/agentvm/bin/manager.py
+sed -e "s#__HOME__#$HOME#g" -e "s#com\.example#com.$USER#g" \
+    deploy/orbstack/mac/com.example.agentvm.plist > ~/Library/LaunchAgents/com.$USER.agentvm.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.$USER.agentvm.plist
+curl -s -X POST http://127.0.0.1:<AGENT_VM_PORT>/state     # 401: it answers and wants the secret
+```
+
+Set `DCB_AGENT_RELAY_PORT` in the machine's `/etc/default/dcb`, run `systemctl reload dcb-firewall`
+there and start the relay instance:
+
+```sh
+cp deploy/orbstack/mac/dcb-agent-relay.config.example ~/.config/dcb-llm-relay/agent.config   # set both ports
+sed -e "s#__HOME__#$HOME#g" -e "s#com\.example#com.$USER#g" \
+    deploy/orbstack/mac/com.example.dcb-agent-relay.plist > ~/Library/LaunchAgents/com.$USER.dcb-agent-relay.plist
+launchctl bootstrap gui/$(id -u) ~/Library/LaunchAgents/com.$USER.dcb-agent-relay.plist
+tail ~/Library/Logs/dcb-agent-relay.log
+```
+
+Then set `AGENT_VM_URL=http://172.31.254.1:<DCB_AGENT_RELAY_PORT>` and `AGENT_VM_SECRET` (the
+content of `secret_file`) in the checkout's `.env` and deploy. An empty `AGENT_VM_URL` removes the
+command again. A deploy does not update the manager, the network program or the image: install them
+again after a change under `agentvm/` and `launchctl kickstart -k` the manager.
