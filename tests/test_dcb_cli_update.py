@@ -22,11 +22,14 @@ STUBS = {
     "orb": (
         'script="$7"; shift 8\n'
         'case "$script" in\n'
-        '  *login_expires_in*) echo "${LOGIN_LEFT:-20000}" ;;\n'
+        '  *login_expires_in*) echo asked >> "$BOX/login"\n'
+        '    [ "$(wc -l < "$BOX/login")" -gt 1 ] && LOGIN_LEFT="${LOGIN_LATER:-$LOGIN_LEFT}"\n'
+        '    echo "${LOGIN_LEFT:-20000}" ;;\n'
         '  *"tar -xf"*) cat > "$BOX/tree.tar" ;;\n'
         '  *"docker build"*) echo "build $1" >> "$BOX/calls"; exit "${BUILD_EXIT:-0}" ;;\n'
         '  *"docker run"*) echo "check $5" >> "$BOX/calls"\n'
-        '    case "$5" in *"${FAILING:-nothing}"*) printf "%b" "$SAYS"; exit 1 ;; esac\n'
+        '    case "$5" in *"${FAILING:-nothing}"*) printf "%b" "$SAYS"\n'
+        '      exit "${CHECK_EXIT:-1}" ;; esac\n'
         '    echo "OK: fine" ;;\n'
         '  *"docker image rm"*) echo "clean up" >> "$BOX/calls" ;;\n'
         '  *) echo "unexpected: $script" >&2; exit 9 ;;\n'
@@ -95,6 +98,7 @@ class Mac:
 
     def run(self, *args: str, **env: str) -> subprocess.CompletedProcess:
         (self.tmp / "calls").write_text("")
+        (self.tmp / "login").write_text("")
         done = subprocess.run(
             [sys.executable, str(SCRIPT), *args],
             env={**self.env, **env},
@@ -152,7 +156,7 @@ def test_the_images_are_built_from_the_new_versions(mac):
 
 def test_a_failed_check_makes_a_draft_and_publishes_only_the_verdict(mac):
     said = "OK: first part\\naccount someone@example.com\\nFAIL: a shell command ran\\n"
-    mac.run(FAILING="smoke-images", SAYS=said)
+    mac.run(FAILING="smoke-images", SAYS="log: FAIL someone@example.com\\n" + said)
     assert "--draft" in mac.calls
     body = (mac.tmp / "body").read_text()
     assert "**未通過**：`python3 /srv/smoke-images.py`（Grok）：`FAIL: a shell command ran`" in body
@@ -213,6 +217,41 @@ def test_a_login_about_to_be_renewed_waits_for_the_next_hour(mac):
     assert "check " not in mac.calls and "notify" not in mac.calls
     mac.run()
     assert "gh pr create" in mac.calls
+
+
+def test_the_login_is_checked_again_after_the_build(mac):
+    assert mac.run(LOGIN_LATER="600").returncode == 0
+    assert "build " in mac.calls and "check " not in mac.calls and "gh pr create" not in mac.calls
+
+
+def test_an_expired_login_is_mailed(mac):
+    assert mac.run(LOGIN_LEFT="-5").returncode == 1
+    assert "notify CLI 版本檢查失敗" in mac.calls
+
+
+def test_a_check_that_never_ran_opens_nothing(mac):
+    done = mac.run(FAILING="smoke-layer2", CHECK_EXIT="125", SAYS="no single running container")
+    assert done.returncode == 1 and mac.branches() == ["main"]
+    assert "notify CLI 版本檢查失敗" in mac.calls
+
+
+def test_a_machine_that_cannot_be_reached_is_mailed_once(mac):
+    (mac.tmp / "bin" / "orb").unlink()
+    path = f"{mac.tmp / 'bin'}:/usr/bin:/bin"
+    assert mac.run(PATH=path).returncode == 1
+    assert "notify" in mac.calls
+    mac.run(PATH=path)
+    assert mac.calls == ""
+
+
+def test_a_branch_left_without_a_pull_request_is_replaced(mac):
+    (mac.repo / "xsearch/Dockerfile").write_text("1.0\n\n")
+    git("checkout", "-q", "-b", "stray", cwd=mac.repo)
+    who = ("-c", "user.name=a", "-c", "user.email=a@example.com")
+    git(*who, "commit", "-q", "-a", "-m", "interrupted", cwd=mac.repo)
+    git("push", "-q", "origin", f"stray:refs/heads/{BRANCH}", cwd=mac.repo)
+    assert mac.run().returncode == 0
+    assert git("show", f"{BRANCH}:xsearch/Dockerfile", cwd=mac.origin) == "1.1"
 
 
 def test_a_leftover_worktree_does_not_stop_the_next_run(mac):

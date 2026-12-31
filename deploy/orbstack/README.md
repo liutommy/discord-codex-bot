@@ -244,12 +244,13 @@ one. In the first hourly run of an ISO week it
 
 Grok goes through the three `smoke-*` checks. Codex and Antigravity go through
 `scripts/cli_check.py`: the CLI must answer, continue its conversation and be unable to run a
-command. The checks spend a few turns of each account. They use the live login in place, because a
-copy that a check renewed would leave the bot with a login that no longer works.
+command. The checks spend a few turns of each account. That script uses the live login in place,
+because a copy that a check renewed would leave the bot with a login that no longer works. The Grok
+checks work on a copy, so they run only while the login is valid for another hour; otherwise the
+next hourly run tries again.
 
 The pull request shows only each check's verdict; the full output is in the log. A failed run is
-mailed and repeated the next day. A Grok login with less than an hour left postpones the work to the
-next hourly run.
+mailed and repeated the next day.
 
 ## Install on the machine
 

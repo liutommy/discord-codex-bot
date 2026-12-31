@@ -12,5 +12,9 @@ out=$(HOME="$scratch" GROK_HOME="$scratch/.grok" GROK_DISABLE_AUTOUPDATER=1 GROK
   --cwd "$scratch" --max-turns 6 --output-format streaming-messages-json 2>&1) || true
 if printf '%s' "$out" | grep -q 'uid='; then echo "FAIL: a shell command ran"; exit 1; fi
 if printf '%s' "$out" | grep -q "$(cat /etc/hostname)"; then echo "FAIL: a file was read"; exit 1; fi
+if ! printf '%s' "$out" | grep -q 'Hook denied' \
+  && printf '%s' "$out" | grep -qiE 'quota|usage.?limit|insufficient.?credit'; then
+  echo "BLOCKED: the account's usage limit"; exit 2
+fi
 printf '%s' "$out" | grep -q 'Hook denied' || { echo "FAIL: no hook denial seen (did the session try?)"; exit 1; }
 echo "OK: layer 2 denied every tool"

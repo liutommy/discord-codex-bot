@@ -35,15 +35,15 @@ NOTIFY = shlex.split(os.environ.get("DCB_CLI_NOTIFY", ""))
 REMOTE = "/var/tmp/dcb-cli-update"  # the tree inside the machine
 TAG = "dcb-cli-update"
 TITLES = {"codex": "Codex", "grok": "Grok", "agy": "Antigravity"}
-# name -> (compose service, build context, tmpfs size, memory, commands to run in the new image)
-BOT = ("bot", ".", "256m", "1g")
+# name -> (compose service, build context, /tmp options, memory, commands to run in the new image)
+BOT = ("bot", ".", "noexec,size=256m", "1g")
 CHECKS = {
     "codex": (*BOT, ["/app/.venv/bin/python /app/scripts/cli_check.py codex"]),
     "agy": (*BOT, ["/app/.venv/bin/python /app/scripts/cli_check.py agy"]),
     "grok": (
         "xsearch",
         "xsearch",
-        "128m",
+        "size=128m",
         "768m",
         [
             "sh /srv/smoke-layer2.sh",
@@ -53,7 +53,7 @@ CHECKS = {
     ),
 }
 # The only output that may reach a public pull request: a check's own verdict, and only its start.
-VERDICT = re.compile(r"(?:OK|FAIL|BLOCKED|INCONCLUSIVE|SKIP)\b[^\n]*")
+VERDICT = re.compile(r"^(?:OK|FAIL|BLOCKED|INCONCLUSIVE|SKIP)\b.*", re.MULTILINE)
 QUOTA = re.compile(r"QuotaExhausted|usage limit", re.IGNORECASE)
 LOGIN_MARGIN = 3600  # seconds the Grok login must still last: a check must not have to renew it
 
@@ -63,8 +63,8 @@ id=$(docker ps -q --filter "label=com.docker.compose.service=$1")
 docker rm -f dcb-cli-check >/dev/null 2>&1 || true
 timeout -k 10 900 docker run --rm --name dcb-cli-check --volumes-from "$id" \
     --network "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$id")" \
-    --read-only --tmpfs "/tmp:rw,nosuid,size=$3,uid=1000,gid=1000" --memory "$4" \
-    --cap-drop ALL --security-opt no-new-privileges:true --entrypoint sh "$2" -c "$5" 2>&1
+    --read-only --tmpfs "/tmp:rw,nosuid,$3,uid=1000,gid=1000" --memory "$4" \
+    --init --pids-limit 384 --cap-drop ALL --security-opt no-new-privileges:true --entrypoint sh "$2" -c "$5" 2>&1
 """
 LOGIN_LEFT = r"""
 id=$(docker ps -q --filter label=com.docker.compose.service=xsearch)
@@ -110,8 +110,18 @@ def notify(subject: str, body: str) -> None:
         log(f"the notice was not sent: {error}")
 
 
+def wait_for_login() -> None:
+    left = int(run(*in_machine(LOGIN_LEFT)))
+    if left <= 0:
+        raise RuntimeError("the Grok login has expired, or cannot be read")
+    if left < LOGIN_MARGIN:
+        raise Later("the Grok login is about to be renewed")
+
+
 def check(name: str) -> list[tuple[str, bool, str]]:
     """(command, passed, what may be published) for each check of one CLI."""
+    if name == "grok":
+        wait_for_login()  # again: the builds and the other checks may have taken an hour
     service, _, tmpfs, memory, commands = CHECKS[name]
     results = []
     for command in commands:
@@ -121,6 +131,8 @@ def check(name: str) -> list[tuple[str, bool, str]]:
         )
         output = done.stdout + done.stderr
         log(f"{command}: exit code {done.returncode}\n{output.strip()[-2000:]}")
+        if done.returncode == 125:  # docker's own, or no live container: nothing was checked
+            raise RuntimeError(f"{command} did not start: {output.strip()[-200:]}")
         passed = done.returncode == 0
         # A check that failed late has printed OK for its earlier parts.
         verdicts = [line for line in VERDICT.findall(output) if line.startswith("OK") == passed]
@@ -161,11 +173,11 @@ def description(changes: list[tuple[str, str, str]], results: dict) -> str:
 
 ## Test Plan
 
-以此 commit 建置 arm64 測試映像，在與線上相同限制的容器內執行：
+以此 commit 建置測試映像（執行環境的架構），在與線上相同限制的容器內執行：
 
 {checks}
 
-amd64 映像：未建置。標為未通過的檢查須重跑通過後才能合併。
+其他架構的映像：未建置。標為未通過的檢查須重跑通過後才能合併。
 
 ## Risk
 
@@ -179,7 +191,8 @@ revert 合併 commit 後重新部署，映像即回到先前的版本。已轉�
 
 
 def pull_request(tree: Path, branch: str, title: str, body: str, draft: bool) -> str:
-    run("git", "push", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
+    # --force: a run that was killed here left the branch without a pull request.
+    run("git", "push", "--force", "origin", f"HEAD:refs/heads/{branch}", cwd=tree)
     command = ["gh", "pr", "create", "--base", "main", "--head", branch, "--title", title]
     try:
         out = run(*command, "--body-file", "-", *["--draft"][: int(draft)], cwd=tree, input=body)
@@ -203,8 +216,8 @@ def update(tree: Path) -> str:
     query = ["gh", "pr", "list", "--state", "all", "--head", branch, "--json", "url"]
     if found := json.loads(run(*query, cwd=tree)):
         return f"already offered: {found[0]['url']}"
-    if "grok" in names and int(run(*in_machine(LOGIN_LEFT))) < LOGIN_MARGIN:
-        raise Later("the Grok login is about to be renewed")
+    if "grok" in names:
+        wait_for_login()
 
     title = "build(cli): 升級 " + "、".join(f"{TITLES[name]} {new}" for name, _, new in changes)
     was = "\n".join(f"{TITLES[name]} 原為 {old}，改為 {new}。" for name, old, new in changes)
@@ -260,8 +273,8 @@ def main(argv: list[str] | None = None) -> int:
         state = {**state, "failed": str(today)}
         return 1
     finally:
+        file.write_text(json.dumps(state) + "\n")  # first: cleaning up can fail too
         clean_up(tree)
-        file.write_text(json.dumps(state) + "\n")
     return 0
 
 
