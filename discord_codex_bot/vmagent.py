@@ -470,13 +470,13 @@ class AgentTasks:
         self.config, self.ask = config, ask
         self.slots = asyncio.Semaphore(MAX_RUNNING)
         self.running: dict[int, asyncio.Task] = {}
-        # Member -> [channel, message] of the tasks under way, for `after_restart`.
-        self.path = config.codex_home / "agent-tasks.json"
+        # Member -> [channel, message] of the tasks under way.
         self.shown: dict[str, list[int]] = {}
-        # What the last process left: the messages to correct and the VMs to end. A new task waits
-        # until those VMs have ended, else it would meet an old command or lose its own VM.
-        self.left = self._load()
-        self.left_vms = set(self.left)
+        # The messages that the last process left, for `after_restart`, and the members whose VM
+        # did not stop after a task. A new task waits until those VMs have ended, else it would
+        # meet an old command or lose its own VM.
+        self.path = config.codex_home / "agent-tasks.json"
+        self.left, self.left_vms = self._load()
         self.ending = asyncio.Lock()
 
     def start(self, job: Assignment, announce, view) -> asyncio.Task:
@@ -516,7 +516,7 @@ class AgentTasks:
                 try:
                     outcome = await work(vm, job, chat, status, into)
                 except BaseException:
-                    await to_the_end(vm.call("stop"))  # before the next task gets this place
+                    await to_the_end(self._end_vm(job.member))  # before the place is free
                     raise
             end = status.summary(f"✅ 完成，由 {chat.targets[0].model} 執行")
             await self._deliver(job, outcome, message.channel)
@@ -559,27 +559,34 @@ class AgentTasks:
             await channel.send(chunk, allowed_mentions=ping)
 
     def _save(self) -> None:
-        atomic_write(self.path, json.dumps({**self.left, **self.shown}))
+        vms = sorted(self.left_vms | self.shown.keys())
+        state = {"messages": {**self.left, **self.shown}, "vms": vms}
+        atomic_write(self.path, json.dumps(state))
 
-    def _load(self) -> dict[str, list[int]]:
+    def _load(self) -> tuple[dict[str, list[int]], set[str]]:
         try:
-            return json.loads(self.path.read_text())
+            state = json.loads(self.path.read_text())
         except (OSError, ValueError):
-            return {}
+            return {}, set()
+        return state["messages"], set(state["vms"])
+
+    async def _end_vm(self, member: int | str) -> None:
+        """One that does not stop is tried again before the next task."""
+        self.left_vms.add(str(member))
+        await VM(self.config, int(member)).call("stop")
+        self.left_vms.discard(str(member))
+        self._save()
 
     async def _end_left_vms(self, needed: str = "") -> None:
-        """Fails only for the VM of the `needed` member. One that did not stop is tried again
-        before the next task."""
+        """Fails only for the VM of the `needed` member."""
         async with self.ending:
             for member in tuple(self.left_vms):
                 try:
-                    await VM(self.config, int(member)).call("stop")
+                    await self._end_vm(member)
                 except VMError as error:
                     LOGGER.warning("Agent VM still up member=%s: %s", member, error)
                     if member == needed:
                         raise
-                else:
-                    self.left_vms.discard(member)
 
     async def after_restart(self, client) -> None:
         """Ends the VMs of the tasks that the last process left, and tells their members."""
@@ -588,6 +595,5 @@ class AgentTasks:
             with contextlib.suppress(discord.HTTPException):
                 channel = client.get_channel(channel_id) or await client.fetch_channel(channel_id)
                 await channel.get_partial_message(message_id).edit(content=INTERRUPTED, view=None)
-            if member not in self.left_vms:
-                del self.left[member]
-                self._save()
+            del self.left[member]
+            self._save()
