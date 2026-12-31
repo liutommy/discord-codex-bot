@@ -303,6 +303,18 @@ class SlashPlaceholder:
             with contextlib.suppress(discord.HTTPException):
                 await self.moved.delete()
 
+    async def give_way(self) -> bool:
+        """Makes room for an answer that comes as a new message. Whether that has to go to the
+        channel, the interaction being too old."""
+        late = interaction_expired(self.interaction) and self.interaction.channel is not None
+        if late:
+            await self.retire()
+            await self.clear()
+        else:
+            with contextlib.suppress(discord.HTTPException):
+                await self.interaction.delete_original_response()
+        return late
+
 
 def failure_text(backend: str, error: BaseException, prefix: str) -> str:
     """What the member reads when a turn fails, naming the backend that failed: its own words
@@ -2019,7 +2031,8 @@ class DiscordCodexClient(discord.Client):
             whole = on_delta
 
             async def on_delta(text: str) -> None:
-                await whole(computer.ANY_TAG.split(text, maxsplit=1)[0])  # the script is no answer
+                if (shown := computer.before_steps(text)).strip():
+                    await whole(shown)
 
         stored = self._stored(guild_id, user_id)
         choice = self._choice(stored)
@@ -2285,9 +2298,10 @@ class DiscordCodexClient(discord.Client):
             api_seen: dict[tuple[str, str], str] = {}
             x_seen: dict[str, str] = {}  # same for X searches: each one is a Grok session
             scanned: dict[Path, str] = {}  # card scans of this answer, by image
-            unread_rounds, last = 0, ""  # rounds in a row that bring nothing new
+            unread_rounds = 0  # in a row that bring nothing new
+            rounds: set[str] = set()  # each request with its results
             while unread_rounds < computer.MAX_BROKEN:
-                step = computer.asked(result.text)
+                step, waited = computer.asked(result.text), False
                 if not step and not request_only(result.text):
                     break  # an answer that merely quotes a tag (e.g. from a page) is an answer
                 reply = computer.without_steps(result.text)
@@ -2407,14 +2421,18 @@ class DiscordCodexClient(discord.Client):
                     if names:
                         blocks.append(f"The images are in your computer too: {'、'.join(names)}")
                 if step:
+                    began = time.monotonic()
                     served_step, block, shots = await vm.carry_out(result.text)
+                    waited = time.monotonic() - began >= computer.WAIT_SECONDS
                     served |= served_step
                     blocks.append(block)
                     extra.extend(shots)
                     results.append(f"<YOUR_STEP>\n{result.text}\n</YOUR_STEP>")
-                news = served and result.text != last
-                unread_rounds, last = 0 if news else unread_rounds + 1, result.text
                 recalled = "\n\n".join(blocks)
+                this = computer.CHANGING.sub("", f"{result.text}\n{recalled}")
+                news = served and (waited or this not in rounds)
+                rounds.add(this)
+                unread_rounds = 0 if news else unread_rounds + 1
                 recalled = defang(recalled)  # results are not the member: no USER_MESSAGE in them
                 result = await turn(
                     recalled + (computer.GO_ON if step else ANSWER_NOW),
@@ -3555,31 +3573,39 @@ class DiscordCodexClient(discord.Client):
             pointed is not None,
         )
         # The deferred "thinking" response would hang past the interaction's lifetime.
-        placeholder = SlashPlaceholder(interaction)
+        placeholder = SlashPlaceholder(interaction, follow=computer.enabled(self.config))
         late_notice = asyncio.create_task(placeholder.retire_when_late())
         try:
-            result = await self._answer(
-                prompt,
-                [],
-                interaction.guild_id,
+            result = await self._run_tracked(
+                key,
                 user_id,
-                resume=resume,
-                channel_id=interaction.channel_id,
-                conversation_channel=interaction.channel,
-                replied_to=getattr(interaction.message, "id", None),
-                recent=recent,
-                previews=previews,
-                entry=REDO_ENTRY,
-                **self._routed_kw(routed),
+                placeholder.show,
+                lambda on_note, on_delta: self._answer(
+                    prompt,
+                    [],
+                    interaction.guild_id,
+                    user_id,
+                    resume=resume,
+                    on_note=on_note,
+                    on_delta=on_delta,
+                    channel_id=interaction.channel_id,
+                    conversation_channel=interaction.channel,
+                    replied_to=getattr(interaction.message, "id", None),
+                    recent=recent,
+                    previews=previews,
+                    entry=REDO_ENTRY,
+                    **self._routed_kw(routed),
+                ),
             )
         finally:
             late_notice.cancel()
+        if result is None:
+            LOGGER.info("Cancelled redo guild=%s user=%s", interaction.guild_id, user_id)
+            return
         if routed is not None:
             self._log_route(routed, result)
             result = replace(result, text=self._routed_text(routed, result))
-        late = interaction_expired(interaction) and interaction.channel is not None
-        if late:
-            await placeholder.retire()
+        late = await placeholder.give_way()
         sent = await self.send_answer(
             interaction.channel if late else interaction.followup,
             question,

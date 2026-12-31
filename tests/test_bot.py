@@ -2522,6 +2522,10 @@ async def test_the_slash_placeholder_is_retired_before_the_interaction_closes(mo
     assert edits[-1] == (bot_module.CANCELLED, None), "a cancellation still gets through"
 
 
+async def _ignore(*args, **kwargs) -> None:
+    pass
+
+
 async def test_a_redo_past_the_interaction_lifetime_is_posted_in_the_channel(
     client, backends, monkeypatch
 ) -> None:
@@ -2547,7 +2551,11 @@ async def test_a_redo_past_the_interaction_lifetime_is_posted_in_the_channel(
             return NS(id=2)
 
     async def edit_original_response(content=None, view=None):
-        posted.append(("placeholder", content))
+        if content != bot_module.THINKING:
+            posted.append(("placeholder", content))
+
+    async def delete_original_response():
+        posted.append(("deleted", None))
 
     clicked = datetime(2026, 10, 20, 12, 0, tzinfo=UTC)
     interaction = NS(
@@ -2559,15 +2567,16 @@ async def test_a_redo_past_the_interaction_lifetime_is_posted_in_the_channel(
         followup=Followup(),
         created_at=clicked,
         edit_original_response=edit_original_response,
+        delete_original_response=delete_original_response,
     )
     monkeypatch.setattr(bot_module.discord.utils, "utcnow", lambda: clicked + timedelta(minutes=5))
     await client.handle_answer_button(interaction, "redo", USER)
     monkeypatch.setattr(bot_module.discord.utils, "utcnow", lambda: clicked + timedelta(minutes=16))
     await client.handle_answer_button(interaction, "redo", USER)
     # Past the lifetime the deferred "thinking" response is retired before the channel post.
-    assert [where for where, _ in posted] == ["followup", "placeholder", "channel"]
-    assert posted[1][1] == bot_module.LATE_NOTICE
-    assert posted[2][1].startswith("**問**"), "the 🔁 / 👍 buttons still find the question"
+    assert [where for where, _ in posted] == ["deleted", "followup", "placeholder", "channel"]
+    assert posted[2][1] == bot_module.LATE_NOTICE
+    assert posted[3][1].startswith("**問**"), "the 🔁 / 👍 buttons still find the question"
 
 
 async def test_handle_answer_button_remember_and_redo(client, backends, monkeypatch) -> None:
@@ -2598,6 +2607,8 @@ async def test_handle_answer_button_remember_and_redo(client, backends, monkeypa
         channel=None,
         response=Response(),
         followup=Followup(),
+        edit_original_response=_ignore,
+        delete_original_response=_ignore,
     )
     await client.handle_answer_button(interaction, "remember", USER)
     assert sent[-1][0] == "msg" and sent[-1][1].startswith("已記進你的個人記憶：")
@@ -3459,6 +3470,8 @@ async def test_redo_puts_back_the_message_the_question_pointed_at(
         channel=None,
         response=Response(),
         followup=Followup(),
+        edit_original_response=_ignore,
+        delete_original_response=_ignore,
     )
     await client.handle_answer_button(interaction, "redo", USER)
     prompt = backends[0].calls[-1][0]

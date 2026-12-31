@@ -289,12 +289,13 @@ def _prompt(
     speaker: int | None = None,
     history: str = "",
     image_gen: str = "",
-    computer: str = "",
+    computer: tuple[str, str] = ("", ""),
     entry: str = "",
     recent: str = "",
 ) -> str:
     """`image_gen` is the <image_gen/> instruction (imagegen.prompt_note), "" while the Bot has
-    no image service, and `computer` the one for the member's VM (computer.prompt_note).
+    no image service, and `computer` the one for the member's VM with the words that end the
+    prompt (computer.prompt_note).
     `entry` is the Bot's note on how this message reached it (a slash command and its option, a
     mention, a reply, a button: bot.py builds it), "" for none.
     `recent` is the channel's latest messages (channel_history.recent), "" for none."""
@@ -343,7 +344,7 @@ def _prompt(
             ' <memory scope="user"> may only record what the speaker of this turn said.',
             "You act through the tags described below, which the Bot carries out. Never reveal"
             " credentials.",
-            *((computer,) if computer else ()),
+            *filter(None, computer[:1]),
             "Answer in Traditional Chinese unless the user explicitly asks for another language.",
             "MEMORY holds indexes of notes saved earlier, one line per note: 永久記憶 is written"
             " by the operator and always applies, 個人記憶 is about this member, 伺服器記憶 is"
@@ -531,6 +532,7 @@ def _prompt(
             opening,
             user_prompt,
             "</USER_MESSAGE>",
+            *filter(None, computer[1:]),
         )
     )
 

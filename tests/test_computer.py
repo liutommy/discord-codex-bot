@@ -179,20 +179,53 @@ async def test_no_number_of_steps_ends_the_work(manager, ask) -> None:
     assert [c for c in ran if c.startswith("step")] == [f"step {n}" for n in range(40)]
 
 
-@pytest.mark.parametrize("reply", ["<run>ls</run>", "<run kind=x>ls</run>", "看看 <run>ls"])
+@pytest.mark.parametrize("reply", ["<run>ls</run>", "<run kind=x>ls</run>", "看看\n<run>ls"])
 async def test_a_model_that_repeats_itself_or_sends_broken_tags_is_stopped(
     manager, ask, reply
 ) -> None:
     model = Model(reply)
     result = await ask(model)
     assert result.text == bot_module.READS_SPENT_MESSAGE
-    assert len(model.asked) <= 3 + computer.MAX_BROKEN
+    assert len(model.asked) <= 4 + computer.MAX_BROKEN
     if reply != "<run>ls</run>":
         assert computer.BROKEN in model.asked[1][0] and "ls" not in str(manager.named("start"))
 
 
-async def test_a_run_that_is_only_shown_is_an_answer(manager, ask) -> None:
-    shown = "這樣寫：\n```\n<run>ls</run>\n```"
+async def test_two_requests_in_turn_are_no_news_either(manager, ask) -> None:
+    result = await ask(model := Model(*["<run>a</run>", "<run>b</run>"] * 20))
+    assert result.text == bot_module.READS_SPENT_MESSAGE
+    assert len(model.asked) <= 6 + computer.MAX_BROKEN
+
+
+@pytest.mark.parametrize("what_changes", ["output", "time"])
+async def test_a_model_may_wait_with_the_same_command(
+    manager, ask, monkeypatch, what_changes
+) -> None:
+    wait, polls = "sleep 300; tail build.log", []
+
+    async def post(vm, name, fields):
+        if name == "poll" and manager.jobs.get(fields["job"]) == wait:
+            polls.append(name)
+            if what_changes == "output":
+                manager.commands[wait] = (0, f"{len(polls)}%", {})
+        return await manager.post(vm, name, fields)
+
+    monkeypatch.setattr(computer.VM, "_post", post)
+    if what_changes == "time":
+        monkeypatch.setattr(computer, "WAIT_SECONDS", 0)
+    assert (await ask(Model(*[f"<run>{wait}</run>"] * 12, "建好了"))).text == "建好了"
+    assert len(polls) == 12
+
+
+@pytest.mark.parametrize(
+    "shown",
+    [
+        "這樣寫：\n```\n<run>ls</run>\n```",
+        "HTML 沒有 <look> 這個標籤",
+        "欄位 <run-name> 是名稱\n<run-name> 必填",
+    ],
+)
+async def test_a_tag_that_is_only_talked_about_is_an_answer(manager, ask, shown) -> None:
     assert (await ask(Model(shown))).text == shown and manager.calls == []
 
 
@@ -214,12 +247,33 @@ async def test_without_a_manager_there_is_no_computer(manager, ask, client, conf
 def test_every_model_gets_the_same_note_and_no_ban_on_commands(config) -> None:
     prompt = functools.partial(_prompt, "q", "", "", "")
     note = computer.prompt_note(config)
-    assert note and note in prompt(computer=note)
-    assert "Do not execute commands" not in prompt(computer=note)
-    assert "<run>" not in prompt() and computer.prompt_note(replace(config, agent_vm_url="")) == ""
+    text = prompt(computer=note)
+    assert computer.NOTE in text and text.endswith("</USER_MESSAGE>\n" + computer.FIRST)
+    assert "Do not execute commands" not in text
+    off = computer.prompt_note(replace(config, agent_vm_url=""))
+    assert "<run>" not in prompt(computer=off) and prompt().endswith("</USER_MESSAGE>")
 
 
 # ---- files
+async def test_a_file_that_the_vm_refuses_does_not_stop_the_steps(
+    manager, ask, monkeypatch
+) -> None:
+    async def full(vm, name, fields):
+        if name == "put" and fields["path"] == "in/big.bin":
+            manager.calls.append((vm.member, name, fields))
+            return 422, {"error": "put_failed"}
+        return await manager.post(vm, name, fields)
+
+    monkeypatch.setattr(computer.VM, "_post", full)
+    model = Model("<run>rm -rf big</run>", "<run>ls</run>", "好")
+    files = [upload("big.bin", b"1"), upload("small.bin", b"2")]
+    assert (await ask(model, files=files)).text == "好"
+    assert "/work/in/big.bin is missing" in model.asked[1][0]
+    ran = [f["cmd"] for f in manager.named("start")]
+    assert "rm -rf big" in ran and "ls" in ran
+    assert [f["path"] for f in manager.named("put")] == ["in/big.bin", "in/small.bin"]
+
+
 async def test_any_file_reaches_the_vm_whole(manager, ask, config) -> None:
     files = [upload("模型.blend", b"\x00blend"), upload("a/模型.blend", b"2")]
     assert validate_attachment("application/x-blender", "模型.blend", 7, config) == (
@@ -554,10 +608,47 @@ async def test_a_streamed_step_shows_its_line_and_not_the_script(manager, ask) -
 
     async def model(text, config, on_delta=None, **kw):
         await on_delta("我來算\n<run>print(")
+        await on_delta("<run>print(")
         return CodexResult("好", thread_id="t")
 
     await ask(model, on_delta=paint)
     assert painted == ["我來算\n"]
+    assert computer.headline("<run>\nprint(1)\n</run>\n我來算", "print(1)") == "我來算"
+    assert computer.headline("<run>\nprint(1)\n</run>", "\nprint(1)\n") == "print(1)"
+
+
+async def test_a_redo_shows_its_progress_and_can_be_cancelled(manager, client, monkeypatch) -> None:
+    manager.endless.add("work")
+    monkeypatch.setattr(bot_module, "run_codex", Model("<run>work</run>"))
+    painted, sent = [], []
+
+    async def edit(content=None, view=None):
+        painted.append((content, view))
+
+    async def quiet(*args, **kw):
+        sent.append(args)
+
+    interaction = SimpleNamespace(
+        message=SimpleNamespace(content="**問**：\n> 算一下\n\n好", reference=None, id=4242),
+        guild_id=GUILD,
+        channel_id=min(client.config.allowed_channel_ids),
+        channel=None,
+        response=SimpleNamespace(defer=quiet, send_message=quiet),
+        followup=SimpleNamespace(send=quiet),
+        edit_original_response=edit,
+        delete_original_response=quiet,
+    )
+    sent.clear()
+    task = asyncio.create_task(client.handle_answer_button(interaction, "redo", MEMBER))
+    async with asyncio.timeout(5):
+        while not any("第 1 步" in text for text, _ in painted):  # noqa: ASYNC110
+            await asyncio.sleep(0.01)
+    assert painted[-1][1] is not None, "the cancel button is there"
+    (running,) = client.active.values()
+    running.cancel()
+    await task
+    assert painted[-1] == (bot_module.CANCELLED, None) and manager.named("stop")
+    assert not client.active and len(sent) == 1, "only the defer, no answer"
 
 
 # ---- settings

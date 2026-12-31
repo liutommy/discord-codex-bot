@@ -805,7 +805,8 @@ in a real browser. The machines run on the Docker host, under the manager in
   backends get the same description of it in the prompt. The commands never run in the Bot's
   container, and the VM gets no key and no login.
 - **Limits**: none on the number of steps or the time of a command. Five replies in a row that
-  fail, cannot be read or repeat the last one end the work. The output of one reply is cut to its
+  fail, cannot be read or bring back what an earlier step did end the work; a step of 30 seconds or
+  more never counts, so a model may wait for a long job. The output of one reply is cut to its
   beginning and end, 60,000 characters in all. A model without threads of its own (Grok, the
   routers) gets the question with every step, and the oldest steps are left out first.
 - **Another model takes over** when the first one cannot go on: it gets the question, the last
@@ -815,8 +816,8 @@ in a real browser. The machines run on the Docker host, under the manager in
   member when the answer is there. A restart of the Bot marks the answers under way as interrupted.
 - **Turns**: two answers at a time use a VM and one per member; the others wait in order. A model's
   turn waits in the same queue as every question; a running command holds no place in it.
-- **Files**: attachments of any format up to 50 MB go to `/work/in`. New files in `/work/out` come
-  back with the answer, each up to 50 MB or the server's upload limit, in further messages when one
+- **Files**: attachments of any format up to 50 MB go to `/work/in`. Files that an answer creates or
+  changes in `/work/out` come back with it, each up to 50 MB or the server's upload limit, in further messages when one
   does not hold them. `/work`, its `NOTES.md` and installed packages stay for the next question.
 
 ### Image generation (optional, `IMAGE_GEN_URL`)

@@ -280,7 +280,7 @@ async def test_on_message_tells_a_mention_a_reply_and_a_quoted_reply_apart(
 
 
 async def test_the_redo_button_says_it_is_a_redo(client, answered) -> None:
-    async def defer(thinking=False):
+    async def defer(**kw):
         pass
 
     async def send(content, **kw):
@@ -295,6 +295,8 @@ async def test_the_redo_button_says_it_is_a_redo(client, answered) -> None:
         channel=None,
         response=types.SimpleNamespace(defer=defer, send_message=send),
         followup=types.SimpleNamespace(send=send),
+        edit_original_response=defer,
+        delete_original_response=defer,
     )
     await client.handle_answer_button(interaction, "redo", USER)
     assert answered[-1]["entry"] == REDO_ENTRY and answered[-1]["prompt"] == "今天吃什麼"
